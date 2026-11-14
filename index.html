@@ -3,56 +3,65 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>DON WEAR</title>
-    <!-- Telegram WebApp SDK -->
+    <title>DON WEAR — Official Store</title>
+    <!-- Telegram Web App SDK -->
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <style>
-        body { font-family: Arial, sans-serif; background: #121212; color: #fff; text-align: center; margin: 0; padding: 15px; }
-        h1 { color: #d4af37; margin-bottom: 5px; }
-        p.subtitle { color: #aaa; font-size: 14px; margin-bottom: 20px; }
-        .grid { display: flex; gap: 15px; justify-content: center; flex-wrap: wrap; }
-        .card { background: #1e1e1e; border-radius: 12px; padding: 12px; width: 160px; border: 1px solid #333; }
-        .card img { width: 100%; height: 180px; object-fit: cover; border-radius: 8px; }
-        .title { font-weight: bold; font-size: 14px; margin: 10px 0 5px; color: #eee; }
-        .price { color: #d4af37; font-weight: bold; font-size: 13px; margin-bottom: 10px; }
-        .btn { background: #d4af37; color: #000; border: none; padding: 8px 12px; border-radius: 6px; font-weight: bold; cursor: pointer; width: 100%; }
-        .btn:active { opacity: 0.8; }
-    </style>
+    <link rel="stylesheet" href="style.css">
+    <!-- Google Fonts: Old Money uslubidagi shriftlar -->
+    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 </head>
 <body>
 
-    <h1>DON WEAR</h1>
-    <p class="subtitle">Rich Casual & Smart Classic</p>
-
-    <div class="grid">
-        <div class="card">
-            <img src="https://images.unsplash.com/photo-1551028719-00167b16eac5?w=500" alt="Suede Bomber">
-            <div class="title">Suede Bomber Jacket</div>
-            <div class="price">450,000 UZS</div>
-            <button class="btn" onclick="buyItem('Suede Bomber Jacket', '450,000 UZS')">Sotib olish</button>
+    <!-- Yuqori qism (Header) -->
+    <header class="header">
+        <div class="brand">
+            <h1>DON WEAR</h1>
+            <span>EST. 2026</span>
         </div>
+        <button id="size-guide-btn" class="icon-btn">📏 Razmerimni topish</button>
+    </header>
 
-        <div class="card">
-            <img src="https://images.unsplash.com/photo-1521223890158-f9f7c3d5d504?w=500" alt="Leather Jacket">
-            <div class="title">Leather Jacket Classic</div>
-            <div class="price">520,000 UZS</div>
-            <button class="btn" onclick="buyItem('Leather Jacket Classic', '520,000 UZS')">Sotib olish</button>
+    <!-- Kategoriyalar -->
+    <nav class="categories">
+        <button class="cat-btn active" data-category="all">Barchasi</button>
+        <button class="cat-btn" data-category="trousers">Shalvarlar</button>
+        <button class="cat-btn" data-category="outerwear">Ustki kiyim</button>
+        <button class="cat-btn" data-category="sets">Obrazlar (Set)</button>
+    </nav>
+
+    <!-- Tovarlar ro'yxati (Grid) -->
+    <main class="products-grid" id="products-container">
+        <!-- Tovarlar JavaScript orqali avtomat qo'shiladi -->
+    </main>
+
+    <!-- Aqlli Razmer Kalkulyatori (Modal oyna) -->
+    <div id="size-modal" class="modal hidden">
+        <div class="modal-content">
+            <span class="close-modal">&times;</span>
+            <h2>Aqlli Razmer Tanlash</h2>
+            <p>Bo'yingiz va vazningizni kiriting, biz ideal razmerni aytamiz:</p>
+            <div class="input-group">
+                <label>Bo'yingiz (sm):</label>
+                <input type="number" id="user-height" placeholder="Masalan: 175">
+            </div>
+            <div class="input-group">
+                <label>Vazningiz (kg):</label>
+                <input type="number" id="user-weight" placeholder="Masalan: 65">
+            </div>
+            <button id="calculate-size" class="primary-btn">Hisoblash</button>
+            <div id="size-result" class="result-box"></div>
         </div>
     </div>
 
-    <script>
-        const tg = window.Telegram.WebApp;
-        tg.expand(); // Oynani to'liq ekranga yoyish
+    <!-- Pastki savatcha paneli -->
+    <div id="cart-bar" class="cart-bar hidden">
+        <div class="cart-info">
+            <span id="cart-count">0 ta tovar</span>
+            <strong id="cart-total">0 so'm</strong>
+        </div>
+        <button id="checkout-btn" class="checkout-btn">Buyurtma berish →</button>
+    </div>
 
-        function buyItem(name, price) {
-            const data = {
-                product: name,
-                price: price
-            };
-            
-            // Ma'lumotni Telegram botga yuborish va WebApp'ni yopish
-            tg.sendData(JSON.stringify(data));
-        }
-    </script>
+    <script src="script.js"></script>
 </body>
 </html>
