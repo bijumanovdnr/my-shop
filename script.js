@@ -254,8 +254,9 @@ function scrollToTop() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
+// Rasmiy kanalga o'tish funksiyasi
 function openTelegramChannel() {
-    window.open("https://t.me/donwear", "_blank");
+    window.open("https://t.me/DON_WEAR_17", "_blank");
 }
 
 function showNotification(text) {

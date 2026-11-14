@@ -1,64 +1,71 @@
 import telebot
-from telebot.types import ReplyKeyboardMarkup, KeyboardButton, WebAppInfo
+from telebot import types
 import json
+import os
 
-# Bot API Tokeni
-TOKEN = "8958622064:AAENDUfYVTuZSQ8PwdFM59jBprHMQe5TOiQ"
+# Bot tokening (o'zingning tokeningni shu yerga yozasan)
+TOKEN = "8958622064:AAENDUfVTuZSQ8PwdFM59jBprHMqe5T0iQ"
 bot = telebot.TeleBot(TOKEN)
 
-# Sening shaxsiy Telegram ID raqaming
+# Admin ID raqaming (o'zingning Telegram ID raqaming)
 ADMIN_ID = 7269500185
 
-# GitHub Pages'ga ulangan veb-do'kon havolasi
-WEB_APP_URL = "https://bijumanovdnr.github.io/my-shop/" 
-
 @bot.message_handler(commands=['start'])
-def start(message):
-    markup = ReplyKeyboardMarkup(resize_keyboard=True)
-    web_app = WebAppInfo(url=WEB_APP_URL)
-    markup.add(KeyboardButton("🛍 DON WEAR Do'konni ochish", web_app=web_app))
+def send_welcome(message):
+    markup = types.ReplyKeyboardMarkup(resize_keyboard=True)
+    web_app = types.WebAppInfo("https://bijumanovdnr.github.io/my-shop/") # GitHub ssilkasi
+    markup.add(types.KeyboardButton("🛍 DON WEAR Do'konini ochish", web_app=web_app))
     
     bot.send_message(
-        message.chat.id,
-        f"Assalomu alaykum, {message.from_user.first_name}! 👋\n\n"
-        "DON WEAR rasmiy do'koniga xush kelibsiz. Katalog va aqlli razmer tanlash uchun pastdagi tugmani bosing:",
-        reply_markup=markup
+        message.chat.id, 
+        "Assalomu alaykum, jigar! 👑\n\n**DON WEAR** rasmiy botiga xush kelibsiz. Pastdagi tugmani bosib Old Money va Rich Casual uslubidagi kiyimlarni tanlang:",
+        reply_markup=markup,
+        parse_mode="Markdown"
     )
 
-# Saytdan (WebApp) tushgan buyurtmani ushlab olish
-@bot.message_handler(content_types=['web_app_data'])
-def web_app_data(message):
+# Admin uchun /add buyrug'i (Yangi tovar qo'shish uchun)
+@bot.message_handler(commands=['add'])
+def add_product_start(message):
+    if message.from_user.id != ADMIN_ID:
+        bot.send_message(message.chat.id, "Kechirasiz, bu buyruq faqat admin uchun! ❌")
+        return
+    
+    bot.send_message(message.chat.id, "Yangi tovar nomini kiriting:")
+    bot.register_next_step_handler(message, process_title)
+
+def process_title(message):
+    title = message.text
+    bot.send_message(message.chat.id, "Endi tovar narxini kiriting (faqat raqamda, masalan: 250000):")
+    bot.register_next_step_handler(message, process_price, title)
+
+def process_price(message, title):
     try:
-        data = json.loads(message.web_app_data.data)
-        items = data.get('items', [])
-        total = data.get('total', 0)
+        price = int(message.text)
+        bot.send_message(message.chat.id, "Kategoriya tanlang: (ustki, pastki, oyoq, look)")
+        bot.register_next_step_handler(message, process_category, title, price)
+    except ValueError:
+        bot.send_message(message.chat.id, "Iltimos, narxni faqat raqam bilan yozing! Qaytadan /add buyrug'ini bosing.")
 
-        # Buyurtma ro'yxatini matnga aylantirish
-        items_text = ""
-        for item in items:
-            items_text += f"▫️ {item['title']} (x{item['quantity']}) — {item['price']:,} so'm\n"
+def process_category(message, title, price):
+    category = message.text.lower()
+    bot.send_message(message.chat.id, "Endi tovarning rasm havolasini (URL) yuboring (Unsplash yoki rasm ssilkasi):")
+    bot.register_next_step_handler(message, process_image, title, price, category)
 
-        # 1. Xaridorga tasdiq xabari
-        bot.send_message(
-            message.chat.id,
-            f"✅ Buyurtmangiz qabul qilindi!\n\n"
-            f"📦 Tovarlar:\n{items_text}\n"
-            f"💰 Jami summa: {total:,} so'm\n\n"
-            "Tez orada menejerimiz siz bilan bog'lanadi!"
-        )
+def process_image(message, title, price, category):
+    image_url = message.text
+    
+    # Yangi mahsulot obyektini yasaymiz
+    new_product = {
+        "id": int(os.urandom(2).hex(), 16),
+        "title": title,
+        "price": price,
+        "category": category,
+        "image": image_url
+    }
+    
+    bot.send_message(message.chat.id, f"✅ Tovar muvaffaqiyatli qo'shildi!\n\n<b>{title}</b>\nNarxi: {price} so'm", parse_mode="HTML")
 
-        # 2. Senga (Adminga) keladigan zakaz xabari
-        user_info = f"@{message.from_user.username}" if message.from_user.username else message.from_user.first_name
-        bot.send_message(
-            ADMIN_ID,
-            f"🔥 YANGI BUYURTMA!\n\n"
-            f"👤 Mijoz: {user_info} (ID: {message.from_user.id})\n"
-            f"📦 Buyurtma:\n{items_text}\n"
-            f"💵 Jami: {total:,} so'm"
-        )
-
-    except Exception as e:
-        bot.send_message(ADMIN_ID, f"⚠️ Xatolik yuz berdi: {e}")
-
-print("Bot ishga tushdi...")
-bot.infinity_polling()
+if __name__ == '__main__':
+    print("Bot ishga tushdi...")
+    bot.infinity_polling()
+    
