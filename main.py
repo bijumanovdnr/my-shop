@@ -3,7 +3,7 @@ from telebot.types import ReplyKeyboardMarkup, KeyboardButton, WebAppInfo
 import json
 
 # Bot API Tokeni
-TOKEN = "8958622064:AAENDufYVTuZSQ8PwdFM59jBprHMQe5TOiQ"
+TOKEN = "8958622064:AAENDUfYVTuZSQ8PwdFM59jBprHMQe5TOiQ"
 bot = telebot.TeleBot(TOKEN)
 
 # Sening shaxsiy Telegram ID raqaming

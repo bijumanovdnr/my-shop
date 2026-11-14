@@ -2,64 +2,185 @@
 <html lang="uz">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>DON WEAR — Official Store</title>
-    <!-- Telegram Web App SDK -->
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <link rel="stylesheet" href="style.css">
-    <!-- Google Fonts: Old Money uslubidagi shriftlar -->
-    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 </head>
 <body>
 
-    <!-- Yuqori qism (Header) -->
-    <header class="header">
-        <div class="brand">
-            <h1>DON WEAR</h1>
-            <span>EST. 2026</span>
+    <!-- YUQORI QISM (HEADER) -->
+    <header class="top-header">
+        <div class="brand-box">
+            <div class="brand-logo">DW</div>
+            <div>
+                <h1 class="brand-name">DON WEAR</h1>
+                <span class="brand-sub">OLD MONEY & RICH CASUAL</span>
+            </div>
         </div>
-        <button id="size-guide-btn" class="icon-btn">📏 Razmerimni topish</button>
+        <div class="header-actions">
+            <button class="icon-btn" onclick="openModal('favorites-modal')">
+                ❤️ <span id="fav-count" class="badge">0</span>
+            </button>
+            <button class="icon-btn" onclick="openModal('cart-modal')">
+                🛍 <span id="cart-count" class="badge">0</span>
+            </button>
+        </div>
     </header>
 
-    <!-- Kategoriyalar -->
-    <nav class="categories">
-        <button class="cat-btn active" data-category="all">Barchasi</button>
-        <button class="cat-btn" data-category="trousers">Shalvarlar</button>
-        <button class="cat-btn" data-category="outerwear">Ustki kiyim</button>
-        <button class="cat-btn" data-category="sets">Obrazlar (Set)</button>
-    </nav>
+    <!-- QIDIRUV SATRI -->
+    <div class="search-container">
+        <input type="text" id="search-input" placeholder="🔍 Kiyim yoki kategoriya qidirish..." onkeyup="searchProducts()">
+    </div>
 
-    <!-- Tovarlar ro'yxati (Grid) -->
-    <main class="products-grid" id="products-container">
-        <!-- Tovarlar JavaScript orqali avtomat qo'shiladi -->
+    <!-- ASOSIY SAHIFA -->
+    <main id="main-content">
+        <!-- HERO BANNER -->
+        <section class="hero-banner">
+            <span class="season-tag">YANGI MAVSUM • 2026</span>
+            <h2>O'z uslubingizni<br>DON WEAR bilan toping</h2>
+            <p>Premium ustki va pastki kiyimlar, loferlar va tayyor looklar kolleksiyasi.</p>
+            <button class="primary-btn" onclick="scrollToProducts()">Kolleksiyani ko'rish →</button>
+        </section>
+
+        <!-- YO'NALISHLAR (KATEGORIYALAR) -->
+        <section class="categories-section">
+            <h3 class="section-title">Yo'nalishlar</h3>
+            <div class="categories-grid">
+                <div class="cat-item active" onclick="filterCategory('all', this)">
+                    <div class="cat-circle">✨</div>
+                    <span>Barchasi</span>
+                </div>
+                <div class="cat-item" onclick="filterCategory('ustki', this)">
+                    <div class="cat-circle">🧥</div>
+                    <span>Ustki kiyim</span>
+                </div>
+                <div class="cat-item" onclick="filterCategory('pastki', this)">
+                    <div class="cat-circle">👖</div>
+                    <span>Pastki kiyim</span>
+                </div>
+                <div class="cat-item" onclick="filterCategory('oyoq', this)">
+                    <div class="cat-circle">👞</div>
+                    <span>Oyoq kiyim</span>
+                </div>
+                <div class="cat-item" onclick="filterCategory('look', this)">
+                    <div class="cat-circle">👔</div>
+                    <span>Tayyor Look</span>
+                </div>
+            </div>
+        </section>
+
+        <!-- MAHSULOTLAR KATALOGI -->
+        <section class="products-section" id="products-area">
+            <div class="section-header">
+                <h3 class="section-title">🔥 Trenddagi kiyimlar</h3>
+                <span class="sub-link" onclick="openModal('size-modal')">📏 Razmer topish</span>
+            </div>
+            <div class="products-grid" id="products-list">
+                <!-- Mahsulotlar JavaScript orqali yuklanadi -->
+            </div>
+        </section>
+
+        <!-- ISHONCH VA XIZMATLAR BLOKI -->
+        <section class="trust-box">
+            <div class="trust-item">
+                <span class="trust-icon">🚚</span>
+                <div>
+                    <h4>Yetkazib berish</h4>
+                    <p>O'zbekiston bo'ylab tez</p>
+                </div>
+            </div>
+            <div class="trust-item">
+                <span class="trust-icon">🛡️</span>
+                <div>
+                    <h4>Sifat kafolati</h4>
+                    <p>100% original tanlov</p>
+                </div>
+            </div>
+            <div class="trust-item">
+                <span class="trust-icon">✈️</span>
+                <div>
+                    <h4>Buyurtma asosida</h4>
+                    <p>To'g'ridan-to'g'ri keltiramiz</p>
+                </div>
+            </div>
+            <div class="trust-item" onclick="openTelegramChannel()">
+                <span class="trust-icon">💬</span>
+                <div>
+                    <h4>Rasmiy kanal</h4>
+                    <p>Mijozlar sharhlari</p>
+                </div>
+            </div>
+        </section>
     </main>
 
-    <!-- Aqlli Razmer Kalkulyatori (Modal oyna) -->
-    <div id="size-modal" class="modal hidden">
+    <!-- PASTKI MENYU (MOBILE APP NAVIGATION) -->
+    <nav class="bottom-nav">
+        <button class="nav-btn active" onclick="scrollToTop()">
+            <span>🏠</span>
+            <small>Bosh sahifa</small>
+        </button>
+        <button class="nav-btn" onclick="scrollToProducts()">
+            <span>🎛️</span>
+            <small>Katalog</small>
+        </button>
+        <button class="nav-btn center-cart" onclick="openModal('cart-modal')">
+            <div class="cart-fab">🛍</div>
+            <small>Savat</small>
+        </button>
+        <button class="nav-btn" onclick="openModal('size-modal')">
+            <span>📏</span>
+            <small>Razmer</small>
+        </button>
+        <button class="nav-btn" onclick="openTelegramChannel()">
+            <span>📢</span>
+            <small>Kanal</small>
+        </button>
+    </nav>
+
+    <!-- 1. AQLLI RAZMER HISOBLAGICH MODALI -->
+    <div id="size-modal" class="modal">
         <div class="modal-content">
-            <span class="close-modal">&times;</span>
-            <h2>Aqlli Razmer Tanlash</h2>
-            <p>Bo'yingiz va vazningizni kiriting, biz ideal razmerni aytamiz:</p>
+            <span class="close-btn" onclick="closeModal('size-modal')">&times;</span>
+            <h3>📏 Aqlli Razmer Hisoblagich</h3>
+            <p class="modal-desc">Bo'yingiz va vazningizni kiriting, tizim sizga ideal o'lchamni aniqlab beradi:</p>
             <div class="input-group">
                 <label>Bo'yingiz (sm):</label>
                 <input type="number" id="user-height" placeholder="Masalan: 175">
             </div>
             <div class="input-group">
                 <label>Vazningiz (kg):</label>
-                <input type="number" id="user-weight" placeholder="Masalan: 65">
+                <input type="number" id="user-weight" placeholder="Masalan: 68">
             </div>
-            <button id="calculate-size" class="primary-btn">Hisoblash</button>
-            <div id="size-result" class="result-box"></div>
+            <button class="primary-btn full-width" onclick="calculateSize()">Razmerni aniqlash</button>
+            <div id="size-result" class="result-box" style="display: none;"></div>
         </div>
     </div>
 
-    <!-- Pastki savatcha paneli -->
-    <div id="cart-bar" class="cart-bar hidden">
-        <div class="cart-info">
-            <span id="cart-count">0 ta tovar</span>
-            <strong id="cart-total">0 so'm</strong>
+    <!-- 2. SAVATCHA MODALI -->
+    <div id="cart-modal" class="modal">
+        <div class="modal-content">
+            <span class="close-btn" onclick="closeModal('cart-modal')">&times;</span>
+            <h3>🛍 Sizning Savatingiz</h3>
+            <div id="cart-items-container" class="cart-list"></div>
+            <div class="cart-footer">
+                <div class="total-row">
+                    <span>Jami summa:</span>
+                    <strong id="cart-total-price">0 so'm</strong>
+                </div>
+                <button class="primary-btn full-width" onclick="checkoutOrder()">✅ Buyurtmani rasmiylashtirish</button>
+            </div>
         </div>
-        <button id="checkout-btn" class="checkout-btn">Buyurtma berish →</button>
+    </div>
+
+    <!-- 3. SEVIMLILAR MODALI -->
+    <div id="favorites-modal" class="modal">
+        <div class="modal-content">
+            <span class="close-btn" onclick="closeModal('favorites-modal')">&times;</span>
+            <h3>❤️ Tanlangan kiyimlar</h3>
+            <div id="fav-items-container" class="cart-list"></div>
+        </div>
     </div>
 
     <script src="script.js"></script>
