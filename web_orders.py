@@ -62,9 +62,9 @@ def show(shop, uid, ref, nonce):
     total = sum(i["price"] * i["quantity"] for i in items)
     labels = [f"{i['title']} · {i['size']}/{i['color']} × {i['quantity']} · "
               f"{shop.money(i['price'] * i['quantity'])}" for i in items]
-    shop.send(uid, "🛍 Saytdagi savat\n\n" + "\n".join(labels) +
-              f"\n\nJami: {shop.money(total)}\nTo‘lov olinmaydi. Mavjudlik va muddatni do‘kon tasdiqlaydi.",
-              reply_markup=shop.keys((shop.button("Buyurtmani yuborish", f"webok:{nonce}"),
+    shop.send(uid, "🤍 Ajoyib tanlov!\n\n🛍 Sizning savatingiz\n" + "\n".join(labels) +
+              f"\n\n💰 Jami: {shop.money(total)}\n\nHammasi to‘g‘ri bo‘lsa, buyurtmani yuboring. To‘lov hozir olinmaydi. Mavjudlik va muddatni do‘kon tasdiqlaydi.",
+              reply_markup=shop.keys((shop.button("✅ Buyurtmani yuborish", f"webok:{nonce}"),
                                       shop.button("Bekor qilish", f"webstop:{nonce}")),))
 
 
@@ -105,4 +105,12 @@ def confirm(shop, uid, nonce, cancel=False):
              for oid, i in zip(received, items)]
     shop.best_effort(shop.admin, "🛍 Saytdan yangi buyurtma\n" + "\n".join(lines) + "\n/orders",
                      reply_markup=shop.keys(({"text": "Mijoz profili", "url": f"tg://user?id={uid}"},)))
-    shop.send(uid, f"✅ Buyurtma saqlandi: {ids}. Holati: /myorders")
+    total = sum(i["price"] * i["quantity"] for i in items)
+    detail = "\n".join(f"{i['title']} · {i['size']}/{i['color']} × {i['quantity']}" for i in items)
+    shop.send(uid, f"✅ Buyurtmangiz qabul qilindi!\n\n📋 Raqam(lar): {ids}\n"
+              f"{detail}\n💰 Jami: {shop.money(total)}\n"
+              "📦 Holati: Ko‘rib chiqilmoqda\n\n"
+              "DON WEAR’ni tanlaganingiz uchun chin dildan rahmat! 🤍\n"
+              "Do‘kon buyurtmangizni ko‘rib chiqadi. Holatini /myorders orqali kuzatishingiz mumkin.\n"
+              "Xaridingiz barakali bo‘lsin!",
+              reply_markup=shop.main_menu(uid))

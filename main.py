@@ -22,6 +22,52 @@ NEXT = {"yangi": {"qabul", "bekor"}, "qabul": {"yolda", "bekor"},
         "yolda": {"tayyor", "bekor"}, "tayyor": set(), "bekor": set()}
 
 
+CUSTOMER_COMMANDS = [
+    ("start", "Xush kelibsiz va bosh menyu"),
+    ("shop", "Onlayn do‘konni ochish"),
+    ("catalog", "Mahsulotlar katalogi"),
+    ("myorders", "Buyurtmalarim va ularning holati"),
+    ("help", "Yordam va buyurtma berish tartibi"),
+]
+ADMIN_COMMANDS = [
+    ("panel", "Admin boshqaruv paneli"),
+    ("add", "Yangi mahsulot qo‘shish"),
+    ("orders", "Barcha buyurtmalarni ko‘rish"),
+    ("status", "Buyurtma holatini yangilash"),
+    ("hide", "Mahsulotni katalogdan yashirish"),
+    ("autopost", "Kanalga avtomatik post sozlamasi"),
+    ("posts", "Kanal postlari holatini ko‘rish"),
+    ("retry", "Tasdiqlanmagan postni qayta urinish"),
+    ("markposted", "Postni chiqdi deb belgilash"),
+]
+MENU_ACTIONS = {"🛍 Katalog": "/catalog", "📦 Buyurtmalarim": "/myorders",
+                "ℹ️ Yordam": "/help", "⚙️ Admin panel": "/panel",
+                "🛍 Do‘kon sayti": "/shop"}
+
+def configure_bot(api, admin, trial=False):
+    """Set public and owner-specific Telegram slash menus; no messages are sent."""
+    def update(method, **params):
+        try:
+            api.call(method, **params)
+            LOG.info("Telegram %s configured.", method)
+        except TelegramError as exc:
+            LOG.warning("Telegram %s could not be configured (code %s).", method, exc.code)
+    def commands(items):
+        return [{"command": name, "description": description} for name, description in items]
+    update("setMyCommands", commands=commands(CUSTOMER_COMMANDS), scope={"type": "default"})
+    update("setMyCommands", commands=commands(CUSTOMER_COMMANDS + ADMIN_COMMANDS),
+           scope={"type": "chat", "chat_id": admin})
+    update("setChatMenuButton", menu_button={"type": "commands"})
+    update("setChatMenuButton", chat_id=admin, menu_button={"type": "commands"})
+    description = ("Assalomu alaykum va rahmatullohi va barokatuh! 🤍\n"
+                   "DON WEAR — sizga mos liboslar, qulay katalog va e’tiborli xizmat. "
+                   "Boshlash tugmasini bosing va yoqqan mahsulotingizni tanlang.")
+    if trial:
+        description += "\nDo‘kon hozir sinovda: haqiqiy buyurtmalar qabul qilinmaydi."
+    update("setMyDescription", description=description)
+    update("setMyShortDescription", short_description="DON WEAR • Liboslar va qulay onlayn katalog")
+
+
 class TelegramError(Exception):
     def __init__(self, code=0, retry_after=0):
         self.code = code
@@ -107,6 +153,47 @@ class Shop:
     def button(label, data):
         return {"text": label, "callback_data": data}
 
+    def main_menu(self, uid):
+        top = {"text": "🛍 Do‘kon sayti"}
+        if self.public_url:
+            top["web_app"] = {"url": self.public_url}
+        else:
+            top = {"text": "🛍 Katalog"}
+        rows = [[top], [{"text": "🛍 Katalog"}, {"text": "📦 Buyurtmalarim"}],
+                [{"text": "ℹ️ Yordam"}]]
+        if not self.public_url:
+            rows.pop(0)
+        if uid == self.admin:
+            rows.append([{"text": "⚙️ Admin panel"}])
+        return {"keyboard": rows, "resize_keyboard": True, "is_persistent": True,
+                "input_field_placeholder": "Sizga qanday yordam beraylik?"}
+
+    def welcome(self, uid, first_name=""):
+        name = " ".join(str(first_name).split())[:50]
+        greeting = ("Assalomu alaykum va rahmatullohi va barokatuh! 🤍"
+                    + (f"\n{name}, DON WEAR oilasiga xush kelibsiz!" if name else
+                       "\nDON WEAR oilasiga xush kelibsiz!"))
+        text = (greeting + "\n\n"
+                "Sizga mos, did bilan tanlangan liboslarni topishga yordam berishdan mamnunmiz. "
+                "Bemalol katalogimizni tomosha qiling, yoqqan libosingizni tanlang. ✨\n\n"
+                "Alloh kuningizga va ishlaringizga baraka bersin!\n\n"
+                "Quyidagi tugmalardan foydalanishingiz mumkin.")
+        if self.trial and uid != self.admin:
+            text += "\n\n🧪 Do‘kon hozir tanishuv rejimida. Haqiqiy buyurtmalar hali ochilmagan."
+        return self.send(uid, text, reply_markup=self.main_menu(uid))
+
+    def help(self, uid):
+        text = ("🤍 DON WEAR · Sizga yordam beramiz\n\n"
+                "1. Katalog yoki Do‘kon sayti orqali libos tanlang.\n"
+                "2. O‘lcham va rangni belgilang.\n"
+                "3. Buyurtmani tasdiqlang va uning holatini kuzating.\n\n"
+                + "\n".join(f"/{cmd} — {desc}" for cmd, desc in CUSTOMER_COMMANDS))
+        if uid == self.admin:
+            text += "\n\n⚙️ Admin buyruqlari: /panel"
+        if self.trial:
+            text += "\n\nSinov rejimida buyurtma faqat do‘kon egasiga ochiq."
+        return self.send(uid, text, reply_markup=self.main_menu(uid))
+
     def product(self, pid):
         return self.db.execute("SELECT * FROM products WHERE id=? AND active=1", (pid,)).fetchone()
 
@@ -116,16 +203,22 @@ class Shop:
 
     def card(self, chat, product, *, channel=False):
         p = product
-        text = (f"{p['title']}\n{self.money(p['price'])}\n"
-                f"O‘lcham: {', '.join(json.loads(p['sizes']))}\n"
-                f"Rang: {', '.join(json.loads(p['colors']))}\n"
-                "Oldindan buyurtma. Yetkazish muddatini do‘kon tasdiqlaydi.")
+        text = (f"✨ {p['title']}\n"
+                f"━━━━━━━━━━━━━━━\n"
+                f"💰 Narxi: {self.money(p['price'])}\n"
+                f"📏 O‘lchamlar: {', '.join(json.loads(p['sizes']))}\n"
+                f"🎨 Ranglar: {', '.join(json.loads(p['colors']))}\n\n"
+                "Yoqqan bo‘lsa, o‘zingizga mos variantni tanlang. 🤍\n"
+                "Mavjudligi va yetkazish muddatini do‘kon tasdiqlaydi.")
         if channel:
             btn = {"text": "Buyurtma berish",
                    "url": f"https://t.me/{self.username}?start=p_{p['id']}"}
         else:
-            btn = self.button("Buyurtma berish", f"buy:{p['id']}")
+            btn = self.button("🛍 Buyurtma berish", f"buy:{p['id']}")
         args = {"reply_markup": self.keys((btn,))}
+        if self.trial and not channel and chat != self.admin:
+            text += "\n\n🧪 Haqiqiy buyurtma hali ochilmagan."
+            args = {}
         if p["photo"]:
             return self.api.call("sendPhoto", chat_id=chat, photo=p["photo"], caption=text, **args)
         return self.send(chat, text, **args)
@@ -136,7 +229,7 @@ class Shop:
         rows = self.db.execute("SELECT id,title,price FROM products WHERE active=1 "
             "ORDER BY id DESC LIMIT 11 OFFSET ?", (page * 10,)).fetchall()
         if not rows:
-            self.send(uid, "Hozircha bu sahifada mahsulot yo‘q.")
+            self.send(uid, "🤍 Katalogimiz hozircha bo‘sh. Yangi liboslar qo‘shilganda shu yerda ko‘rasiz.")
             return
         buttons = [(self.button(p["title"][:35] + " · " + self.money(p["price"]), f"view:{p['id']}"),)
                    for p in rows[:10]]
@@ -147,7 +240,7 @@ class Shop:
             nav.append(self.button("Keyingi ›", f"page:{page+1}"))
         if nav:
             buttons.append(tuple(nav))
-        self.send(uid, "🛍 DON WEAR katalogi", reply_markup=self.keys(*buttons))
+        self.send(uid, "🛍 DON WEAR · Katalog\n\nKo‘nglingizga yoqqan libosni tanlang. ✨", reply_markup=self.keys(*buttons))
 
     def show_choices(self, uid, draft, p):
         nonce = draft["nonce"]
@@ -156,14 +249,16 @@ class Shop:
             field = "sizes" if step == "size" else "colors"
             choices = json.loads(p[field])
             label = "O‘lchamni" if step == "size" else "Rangni"
-            return self.send(uid, f"{label} tanlang:", reply_markup=self.keys(*[
+            return self.send(uid, f"✨ {p['title']}\n\nIltimos, o‘zingizga mos {label.lower()} tanlang:", reply_markup=self.keys(*[
                 (self.button(item, f"{step}:{nonce}:{i}"),) for i, item in enumerate(choices)
             ], (self.button("Bekor qilish", f"stop:{nonce}"),)))
-        summary = (f"{p['title']} · {self.money(p['price'])}\n"
-                   f"O‘lcham: {draft['size']}\nRang: {draft['color']}\n"
-                   "Yuborsangiz, do‘kon buyurtmani ko‘radi. Bot to‘lov olmaydi.")
+        summary = (f"🤍 Tanlovingizni tekshirib oling!\n\n"
+                   f"🛍 {p['title']}\n📏 O‘lcham: {draft['size']}\n🎨 Rang: {draft['color']}\n"
+                   f"💰 Jami: {self.money(p['price'])}\n\n"
+                   "Hammasi to‘g‘ri bo‘lsa, buyurtmangizni yuboring. "
+                   "Do‘kon uni ko‘rib chiqadi. Hozir to‘lov olinmaydi.")
         self.send(uid, summary, reply_markup=self.keys(
-            (self.button("Buyurtmani yuborish", f"ok:{nonce}"),
+            (self.button("✅ Buyurtmani yuborish", f"ok:{nonce}"),
              self.button("Bekor qilish", f"stop:{nonce}")),))
 
     def callback(self, update):
@@ -177,12 +272,12 @@ class Shop:
             self.api.call("answerCallbackQuery", callback_query_id=q["id"])
         except TelegramError:
             pass
-        if self.trial and uid != self.admin:
-            return self.send(uid, "Do‘kon hozir sinovda. Haqiqiy buyurtmalar hali qabul qilinmaydi.")
         data = q.get("data", "")
         if not re.fullmatch(r"[a-z]+:[0-9]{1,18}(?::[0-9]{1,2})?", data):
             return
         action, value, *extras = data.split(":")
+        if self.trial and uid != self.admin and action not in ("page", "view"):
+            return self.send(uid, "🤍 Qiziqishingiz uchun rahmat! Haqiqiy buyurtmalar hali ochilmagan.")
         num = int(value)
         if action in ("webok", "webstop") and not extras:
             return web_orders.confirm(self, uid, num, cancel=action == "webstop")
@@ -236,7 +331,15 @@ class Shop:
             self.best_effort(self.admin, (f"🛍 Yangi buyurtma #{oid}\n{p['title']} · {self.money(p['price'])}\n"
                                          f"{draft['size']} / {draft['color']}\n/orders"),
                 reply_markup=self.keys(({"text": "Mijoz profili", "url": f"tg://user?id={uid}"},)))
-            self.send(uid, f"✅ Buyurtma #{oid} saqlandi. Holati: /myorders")
+            self.send(uid, f"✅ Buyurtmangiz qabul qilindi!\n\n"
+                f"📋 Buyurtma raqami: #{oid}\n"
+                f"🛍 {p['title']}\n📏 {draft['size']}  ·  🎨 {draft['color']}\n"
+                f"💰 Jami: {self.money(p['price'])}\n"
+                "📦 Holati: Ko‘rib chiqilmoqda\n\n"
+                "DON WEAR’ni tanlaganingiz uchun chin dildan rahmat! 🤍\n"
+                "Do‘kon buyurtmangizni ko‘rib chiqadi. Holatini /myorders orqali kuzatishingiz mumkin.\n"
+                "Xaridingiz barakali bo‘lsin!",
+                reply_markup=self.main_menu(uid))
 
     def setting(self, key, default=""):
         row = self.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
@@ -286,7 +389,11 @@ class Shop:
             parts = [line.strip() for line in arg.splitlines() if line.strip()]
             if (len(parts) not in (4, 5) or not 1 <= len(parts[0]) <= 85
                 or not re.fullmatch(r"[0-9]{1,9}", parts[1]) or int(parts[1]) < 1):
-                return self.send(self.admin, "To‘rt qator kiriting: nomi, raqamda narxi, o‘lchamlari, ranglari. /panel")
+                return self.send(self.admin, "📦 Mahsulot qo‘shish\n\n"
+                    "Quyidagi namunani ko‘chirib, o‘zingizning mahsulotingizga moslang. "
+                    "Rasm bilan qo‘shish uchun shu yozuvni surat izohiga joylang.\n\n"
+                    "/add\nQora futbolka\n120000\nS,M,L,XL\nQora,Oq\nustki\n\n"
+                    "Toifa: ustki, pastki, oyoq, look yoki boshqa.")
             category = parts[4].lower() if len(parts) == 5 else "boshqa"
             if category not in CATEGORIES:
                 return self.send(self.admin, "Kategoriya: ustki, pastki, oyoq, look yoki boshqa.")
@@ -300,7 +407,10 @@ class Shop:
                     " VALUES(?,?,?,?,?,?,?,?)", (parts[0], int(parts[1]), json.dumps(options[0]),
                     json.dumps(options[1]), photo, "queued" if queued else "off", source, category))
                 pid = self.db.execute("SELECT id FROM products WHERE source=?", (source,)).fetchone()[0]
-            return self.send(self.admin, f"Mahsulot #{pid} katalogda." + (" Kanal navbatiga qo‘shildi." if queued else ""))
+            return self.send(self.admin, f"✅ Mahsulot #{pid} muvaffaqiyatli qo‘shildi!\n\n"
+                f"🛍 {parts[0]}\n💰 {self.money(int(parts[1]))}\n"
+                "Katalog va saytda ko‘rishingiz mumkin. /shop"
+                + (" Kanal navbatiga qo‘shildi." if queued else ""))
         if cmd == "/hide":
             if not re.fullmatch(r"[0-9]{1,18}", arg):
                 return self.send(self.admin, "Ishlatish: /hide 12")
@@ -356,28 +466,37 @@ class Shop:
         if not uid or user.get("is_bot") or chat.get("type") != "private" or chat.get("id") != uid:
             return
         body = (msg.get("text") or msg.get("caption") or "").strip()
+        body = MENU_ACTIONS.get(body, body)
+        if body == "/":
+            return self.help(uid)
         match = re.match(r"^(/\w+)(?:@(\w+))?(?:\s+|$)([\s\S]*)$", body)
         if not match:
             return
         cmd, mention, arg = match.groups()
         if mention and mention.lower() != self.username.lower():
             return
-        if self.trial and uid != self.admin:
-            return self.send(uid, "Do‘kon hozir sinovda. Haqiqiy buyurtmalar hali qabul qilinmaydi.")
+        if cmd == "/start" and not arg.strip():
+            return self.welcome(uid, user.get("first_name", ""))
+        if cmd == "/help":
+            return self.help(uid)
         if cmd == "/start" and arg.startswith("w1_"):
+            if self.trial and uid != self.admin:
+                return self.send(uid, "🤍 Qiziqishingiz uchun rahmat! Haqiqiy buyurtmalar hali ochilmagan.")
             return web_orders.show(self, uid, arg, update["update_id"])
-        if cmd == "/shop" or (cmd == "/start" and not arg.strip() and self.public_url):
+        if cmd == "/shop":
             if not self.public_url:
-                return self.send(uid, "Onlayn sayt hali ulanmagan. Telegram katalogi: /catalog")
-            markup = {"keyboard": [[{"text": "🛍 Do‘kon sayti", "web_app": {"url": self.public_url}}]],
-                      "resize_keyboard": True}
-            return self.send(uid, "Pastdagi tugma katalog saytini ochadi.", reply_markup=markup)
+                return self.send(uid, "Onlayn sayt hali ulanmagan. /catalog orqali katalogni ko‘rishingiz mumkin.")
+            return self.send(uid, "🛍 DON WEAR · Onlayn do‘kon\n\nSizga yoqqan libosni topishingizni tilaymiz. "
+                             "Pastdagi «Do‘kon sayti» tugmasi orqali katalogni oching. 🤍",
+                             reply_markup=self.main_menu(uid))
         if cmd == "/start" and re.fullmatch(r"p_[0-9]{1,18}", arg):
             p = self.product(int(arg[2:]))
-            return self.card(uid, p) if p else self.send(uid, "Bu mahsulot yopilgan. /catalog")
+            return self.card(uid, p) if p else self.send(uid, "Bu mahsulot hozir mavjud emas. /catalog")
         if cmd in ("/start", "/catalog"):
             return self.catalog(uid)
         if cmd == "/myorders":
+            if self.trial and uid != self.admin:
+                return self.send(uid, "Do‘kon sinovda. Haqiqiy buyurtmalar hali ochilmagan.")
             return self.orders(uid)
         if uid == self.admin:
             return self.admin_command(cmd, arg.strip(), msg, update["update_id"])
@@ -475,16 +594,24 @@ def main():
             server = make_http(path, host, int(port), me["username"], public_channel, api, trial=trial)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             LOG.info("Storefront listening on %s:%s.", host, port)
+        configure_bot(api, int(admin), trial=trial)
         offset = int(shop.setting("offset", "0"))
         LOG.info("DonWear started. Press Ctrl+C to stop.")
+        poll_conflicts = 0
         while not shutting_down:
             try:
                 shop.publish_one()
                 updates = api.call("getUpdates", offset=offset, timeout=20,
                                    allowed_updates=["message", "callback_query"])
+                poll_conflicts = 0
             except TelegramError as exc:
                 if exc.code == 409:
-                    raise SystemExit("Polling conflict: stop the old process or remove the old webhook before running.")
+                    poll_conflicts += 1
+                    if poll_conflicts > 8:
+                        raise SystemExit("Polling conflict: stop the old process or remove the old webhook before running.")
+                    LOG.warning("Temporary polling conflict; waiting for the previous deploy to stop.")
+                    time.sleep(5)
+                    continue
                 LOG.warning("Telegram temporarily unavailable (code %s).", exc.code)
                 time.sleep(min(60, max(3, int(exc.retry_after or 0))))
                 continue

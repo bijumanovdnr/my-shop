@@ -1,7 +1,7 @@
 import sqlite3
 import unittest
 
-from main import Shop, TelegramError
+from main import Shop, TelegramError, configure_bot
 
 
 class FakeTelegram:
@@ -84,6 +84,36 @@ class ShopTest(unittest.TestCase):
         self.msg(7, "/myorders")
         self.assertIn("Hali buyurtma yo‘q", self.api.actions[-1][1]["text"])
         self.assertNotIn("uid", post["caption"])
+
+    def test_welcome_menu_commands_and_public_trial_browsing(self):
+        self.app.trial = True
+        self.app.public_url = "https://example.com"
+        self.msg(4, "/start")
+        msg = self.api.actions[-1][1]
+        self.assertIn("Assalomu alaykum va rahmatullohi va barokatuh", msg["text"])
+        self.assertIn("haqiqiy buyurtmalar", msg["text"].lower())
+        self.assertNotIn("Admin panel", str(msg["reply_markup"]))
+        self.msg(1, "/start")
+        self.assertIn("Admin panel", str(self.api.actions[-1][1]["reply_markup"]))
+        self.msg(4, "/")
+        self.assertIn("/shop", self.api.actions[-1][1]["text"])
+        self.msg(4, "ℹ️ Yordam")
+        self.assertIn("/catalog", self.api.actions[-1][1]["text"])
+        self.add()
+        self.msg(4, "🛍 Katalog")
+        self.click(4, "view:1")
+        self.assertIn("Haqiqiy buyurtma", self.api.actions[-1][1]["text"])
+        self.assertNotIn("reply_markup", self.api.actions[-1][1])
+        self.click(4, "buy:1")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM drafts").fetchone()[0], 0)
+        configure_bot(self.api, 1, trial=True)
+        commands = [params for method, params in self.api.actions if method == "setMyCommands"]
+        self.assertEqual(commands[0]["scope"], {"type": "default"})
+        self.assertNotIn("add", [x["command"] for x in commands[0]["commands"]])
+        self.assertEqual(commands[1]["scope"], {"type": "chat", "chat_id": 1})
+        self.assertIn("add", [x["command"] for x in commands[1]["commands"]])
+        self.assertTrue(all(x["description"] for item in commands for x in item["commands"]))
+        self.assertTrue(any(method == "setMyDescription" for method, _ in self.api.actions))
 
     def test_trial_limits_orders_and_posts_to_owner(self):
         self.app.trial = True
