@@ -1,5 +1,6 @@
 """Open a local, isolated preview. Never access the real bot or database."""
 import json
+import os
 import sqlite3
 import sys
 import tempfile
@@ -34,10 +35,11 @@ def main():
         db = sqlite3.connect(path)
         seed(db)
         db.close()
-        server = make_http(path, "127.0.0.1", 0)
+        port = os.environ.get("PORT")
+        server = make_http(path, "0.0.0.0" if port else "127.0.0.1", int(port) if port else 0)
         url = f"http://127.0.0.1:{server.server_address[1]}/"
         print(url, flush=True)
-        if "--no-browser" not in sys.argv:
+        if not port and "--no-browser" not in sys.argv:
             threading.Timer(0.4, lambda: webbrowser.open(url)).start()
         try:
             server.serve_forever()
