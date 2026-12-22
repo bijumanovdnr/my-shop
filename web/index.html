@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#131415">
+<title>DON WEAR · Onlayn katalog</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="https://telegram.org/js/telegram-web-app.js"></script>
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header class="top"><div class="wrap bar">
+  <a class="brand" href="#"><span class="seal">DW</span><span>DON WEAR<small>ONLAYN DO‘KON</small></span></a>
+  <nav aria-label="Do‘kon bo‘limlari">
+    <button id="fav-open" class="quiet"><span aria-hidden="true">♡</span> Sevimlilar <b id="fav-count">0</b></button>
+    <button id="cart-open" class="quiet"><span aria-hidden="true">▤</span> Savat <b id="cart-count">0</b></button>
+  </nav>
+</div></header>
+<main class="wrap">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="hero-copy"><p class="eyebrow">DON WEAR · BUYURTMA ASOSIDA</p>
+    <h1 id="hero-title">Uslubingni<br>o‘zing tanla.</h1>
+    <p>Model, o‘lcham va rangni tanlang. Buyurtmani Telegram’da tasdiqlang.</p>
+    <a class="primary" href="#catalog">Katalogni ko‘rish <span aria-hidden="true">↘</span></a></div>
+    <div class="hero-art" aria-hidden="true"><span>DW</span><small>DON WEAR / EST.</small></div>
+  </section>
+  <p id="demo-note" class="notice" hidden>Bu sinov katalogi. Haqiqiy buyurtma yuborilmaydi.</p>
+  <section id="catalog" class="collection">
+    <div class="section-title"><div><p class="eyebrow">01 / KOLLEKSIYA</p><h2>Katalog</h2></div>
+    <button class="quiet" id="size-open">O‘lcham bo‘yicha yordam</button></div>
+    <form id="search-form" role="search"><label class="sr" for="search">Model yoki rangni qidiring</label>
+      <input type="search" id="search" placeholder="Model yoki rangni qidiring…" maxlength="80" autocomplete="off">
+    </form>
+    <div id="filters" class="filters" aria-label="Kategoriyalar"></div>
+    <p id="catalog-state" role="status">Katalog yuklanmoqda…</p>
+    <button id="load-again" class="quiet" hidden>Qayta yuklash</button>
+    <div id="grid" class="grid"></div>
+  </section>
+</main>
+<footer class="wrap footer"><strong>DON WEAR</strong><p>Buyurtma asosida. Mavjudlik, yetkazish va to‘lovni do‘kon tasdiqlaydi.</p><a id="channel" hidden>Telegram kanali ↗</a></footer>
+<dialog id="fav-dialog"><div class="dialog-head"><h2>Sevimlilar</h2><button class="quiet close" aria-label="Yopish">×</button></div><div id="favorites"></div></dialog>
+<dialog id="cart-dialog"><div class="dialog-head"><h2>Savat</h2><button class="quiet close" aria-label="Yopish">×</button></div>
+  <div id="cart"></div><p id="price-total"></p><p id="checkout-note" class="muted">Buyurtma faqat Telegram’da tasdiqlagandan keyin yuboriladi.</p>
+  <a id="checkout" class="primary" hidden>Telegram’da davom etish ↗</a></dialog>
+<dialog id="size-dialog"><div class="dialog-head"><h2>O‘lcham qo‘llanmasi</h2><button class="quiet close" aria-label="Yopish">×</button></div>
+  <p>O‘zingizga yaxshi o‘tiradigan kiyimning ko‘krak kengligi, uzunligi va yengini o‘lchang. Shim uchun bel va ichki oyoq uzunligini o‘lchang. Modelga qarab o‘lchamlar farq qiladi; buyurtmani tasdiqlashdan oldin do‘kondan aniq o‘lcham jadvalini so‘rang.</p></dialog>
+<dialog id="product-dialog"><div class="dialog-head"><h2 id="product-title"></h2><button class="quiet close" aria-label="Yopish">×</button></div>
+  <p id="product-price"></p><div class="choices"><label>O‘lcham<select id="size"></select></label><label>Rang<select id="color"></select></label></div>
+  <button id="add" class="primary" type="button">Savatga qo‘shish</button></dialog>
+<p id="toast" role="status" hidden></p>
+</body>
+</html>

@@ -1,0 +1,147 @@
+import sqlite3
+import unittest
+
+from main import Shop, TelegramError
+
+
+class FakeTelegram:
+    def __init__(self):
+        self.actions = []
+        self.can_post = True
+        self.fail = None
+
+    def call(self, method, **params):
+        self.actions.append((method, params))
+        if method == "getMe":
+            return {"id": 45, "username": "DonWearTestBot"}
+        if method == "getChat":
+            return {"id": -1004444, "type": "channel"}
+        if method == "getChatMember":
+            return {"status": "administrator", "can_post_messages": self.can_post}
+        if params.get("chat_id") == -1004444 and method.startswith("send") and self.fail:
+            raise self.fail
+        return {"message_id": len(self.actions)}
+
+
+class ShopTest(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.api = FakeTelegram()
+        self.app = Shop(self.db, self.api, 1, "@test_channel", "DonWearTestBot")
+        self.sequence = 0
+
+    def tearDown(self):
+        self.db.close()
+
+    def msg(self, uid, text, kind="private", photo=False):
+        self.sequence += 1
+        msg = {"chat": {"type": kind, "id": uid}, "from": {"id": uid}}
+        if photo:
+            msg.update(caption=text, photo=[{"file_id": "test-file-id"}])
+        else:
+            msg["text"] = text
+        self.app.handle({"update_id": self.sequence, "message": msg})
+
+    def click(self, uid, data):
+        self.sequence += 1
+        self.app.handle({"update_id": self.sequence, "callback_query": {"id": str(self.sequence),
+            "from": {"id": uid}, "message": {"chat": {"type": "private", "id": uid}}, "data": data}})
+        return self.sequence
+
+    def add(self, uid=1, photo=False, price="250000", kind="private"):
+        return self.msg(uid, f"/add\nKo‘ylak\n{price}\nM, L\nOq, Qora", photo=photo, kind=kind)
+
+    def channel_posts(self):
+        return [(m, p) for m, p in self.api.actions if p.get("chat_id") == -1004444 and m.startswith("send")]
+
+    def test_customer_flow_from_channel_to_order_and_status(self):
+        self.msg(1, "/autopost on")
+        self.add(photo=True)
+        self.app.publish_one()
+        self.app.publish_one()
+        [(method, post)] = self.channel_posts()
+        self.assertEqual(method, "sendPhoto")
+        self.assertEqual(post["photo"], "test-file-id")
+        self.assertEqual(post["reply_markup"]["inline_keyboard"][0][0]["url"],
+                         "https://t.me/DonWearTestBot?start=p_1")
+        self.msg(4, "/start p_1")
+        self.assertEqual(self.api.actions[-1][0], "sendPhoto")
+        n = self.click(4, "buy:1")
+        self.click(7, f"size:{n}:0")
+        self.click(4, f"size:{n}:1")
+        self.click(4, f"color:{n}:0")
+        self.click(4, f"ok:{n}")
+        self.click(4, f"ok:{n}")
+        [row] = self.db.execute("SELECT * FROM orders").fetchall()
+        self.assertEqual((row["uid"], row["size"], row["color"], row["price"]), (4, "L", "Oq", 250000))
+        self.assertTrue(any(p.get("chat_id") == 1 and "Yangi buyurtma #1" in p.get("text", "")
+                            for _, p in self.api.actions))
+        self.msg(1, "/status 1 yolda")  # no skipping required step
+        self.assertEqual(self.db.execute("SELECT status FROM orders").fetchone()[0], "yangi")
+        self.msg(1, "/status 1 qabul")
+        self.assertTrue(any(p.get("chat_id") == 4 and "Tasdiqlandi" in p.get("text", "")
+                            for _, p in self.api.actions))
+        self.msg(7, "/myorders")
+        self.assertIn("Hali buyurtma yo‘q", self.api.actions[-1][1]["text"])
+        self.assertNotIn("uid", post["caption"])
+
+    def test_authorization_validation_and_default_disabled(self):
+        self.add(uid=4)
+        self.add(kind="group")
+        self.add(price="-12")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM products").fetchone()[0], 0)
+        self.msg(4, "/autopost on")
+        self.add()
+        self.app.publish_one()
+        self.assertEqual(self.channel_posts(), [])
+        self.api.can_post = False
+        self.msg(1, "/autopost on")
+        self.assertEqual(self.app.setting("autopost"), "")
+        self.assertIn("Post joylash", self.api.actions[-1][1]["text"])
+
+    def test_failure_does_not_duplicate_an_ambiguous_public_post(self):
+        self.msg(1, "/autopost on")
+        self.add()
+        self.api.fail = TelegramError()
+        self.app.publish_one(100)
+        self.app.publish_one(200)
+        self.assertEqual(len(self.channel_posts()), 1)
+        self.assertEqual(self.db.execute("SELECT post FROM products").fetchone()[0], "check")
+        self.msg(1, "/markposted 1")
+        self.assertEqual(self.db.execute("SELECT post FROM products").fetchone()[0], "sent")
+
+    def test_retry_after_and_pause(self):
+        self.msg(1, "/autopost on")
+        self.add()
+        self.api.fail = TelegramError(429, 90)
+        self.app.publish_one(100)
+        self.api.fail = None
+        self.app.publish_one(189)
+        self.assertEqual(len(self.channel_posts()), 1)
+        self.msg(1, "/autopost off")
+        self.app.publish_one(200)
+        self.assertEqual(len(self.channel_posts()), 1)
+        self.assertEqual(self.db.execute("SELECT post FROM products").fetchone()[0], "off")
+
+    def test_restart_preserves_state_and_never_reposts_interrupted_send(self):
+        self.msg(1, "/autopost on")
+        self.add()
+        with self.db:
+            self.db.execute("UPDATE products SET post='sending'")
+        reloaded = Shop(self.db, self.api, 1, "@test_channel", "DonWearTestBot")
+        reloaded.publish_one()
+        self.assertEqual(self.db.execute("SELECT post FROM products").fetchone()[0], "check")
+        self.assertEqual(self.channel_posts(), [])
+
+    def test_product_hidden_before_confirmation(self):
+        self.add()
+        n = self.click(4, "buy:1")
+        self.click(4, f"size:{n}:0")
+        self.click(4, f"color:{n}:0")
+        self.msg(1, "/hide 1")
+        self.click(4, f"ok:{n}")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM orders").fetchone()[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

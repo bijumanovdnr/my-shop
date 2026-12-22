@@ -1,0 +1,133 @@
+"""Read-only public storefront. All orders are confirmed inside Telegram."""
+import json
+import logging
+import re
+import sqlite3
+import threading
+import urllib.request
+from collections import OrderedDict
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+WEB = Path(__file__).resolve().parent / "web"
+ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
+          "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+          "/style.css": ("style.css", "text/css; charset=utf-8"),
+          "/placeholder.svg": ("placeholder.svg", "image/svg+xml")}
+CATEGORIES = {"ustki": "Ustki kiyim", "pastki": "Pastki kiyim", "oyoq": "Oyoq kiyim",
+              "look": "To‘plam", "boshqa": "Boshqa"}
+CSP = ("default-src 'self'; script-src 'self' https://telegram.org; "
+       "style-src 'self'; img-src 'self'; connect-src 'self'; "
+       "form-action 'none'; object-src 'none'; base-uri 'none'")
+LOG = logging.getLogger("donwear")
+
+
+def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, api=None):
+    assets = {route: ((WEB / name).read_bytes(), mime) for route, (name, mime) in ASSETS.items()}
+    db_uri = Path(path).resolve().as_uri() + "?mode=ro"
+    photo_cache, lock = OrderedDict(), threading.Lock()
+
+    def safe_photo(file_id):
+        if not api:
+            return None
+        with lock:
+            if file_id in photo_cache:
+                photo_cache.move_to_end(file_id)
+                return photo_cache[file_id]
+        try:
+            address = api.call("getFile", file_id=file_id)
+            relative = address.get("file_path", "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)+", relative):
+                return None
+            if any(s in (".", "..") for s in relative.split("/")):
+                return None
+            # Use the trusted Bot API file host and the existing no-redirect opener.
+            url = api.base.replace("https://api.telegram.org/bot", "https://api.telegram.org/file/bot") + relative
+            with api.opener.open(urllib.request.Request(url), timeout=8) as response:
+                content = response.read(2_000_001)
+            if len(content) > 2_000_000:
+                return None
+            if content.startswith(b"\xff\xd8\xff"):
+                mime = "image/jpeg"
+            elif content.startswith(b"\x89PNG\r\n\x1a\n"):
+                mime = "image/png"
+            elif content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+                mime = "image/webp"
+            else:
+                return None
+        except Exception:
+            # Never log a file URL or provider exception that might contain the bot token.
+            return None
+        item = content, mime
+        with lock:
+            photo_cache[file_id] = item
+            while len(photo_cache) > 16:
+                photo_cache.popitem(last=False)
+        return item
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "DonWear"
+        # Don't retain visitors' addresses, paths or query parameters in application logs.
+        def log_message(self, *_):
+            return
+
+        def reply(self, status, content, mime, cache="no-store"):
+            self.send_response(status)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(content)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("Cache-Control", cache)
+            self.end_headers()
+            if self.command != "HEAD":
+                try:
+                    self.wfile.write(content)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        def do_HEAD(self):
+            return self.do_GET()
+
+        def do_GET(self):
+            route = urlsplit(self.path).path
+            if route in assets:
+                return self.reply(200, *assets[route])
+            if route == "/healthz":
+                try:
+                    with closing(sqlite3.connect(db_uri, uri=True, timeout=3)) as db:
+                        db.execute("SELECT id FROM products LIMIT 1").fetchall()
+                except sqlite3.Error:
+                    return self.reply(503, b"not ready", "text/plain")
+                return self.reply(200, b"ok", "text/plain")
+            m = re.fullmatch(r"/photo/([1-9][0-9]{0,17})", route)
+            if route != "/api/catalog" and not m:
+                return self.reply(404, b"Not found", "text/plain")
+            try:
+                with closing(sqlite3.connect(db_uri, uri=True, timeout=3)) as db:
+                    db.row_factory = sqlite3.Row
+                    if m:
+                        row = db.execute("SELECT photo FROM products WHERE id=? AND active=1",
+                                         (int(m[1]),)).fetchone()
+                    else:
+                        rows = db.execute("SELECT id,title,price,sizes,colors,category,photo FROM products "
+                                          "WHERE active=1 ORDER BY id DESC").fetchall()
+            except sqlite3.Error:
+                return self.reply(503, b"{}", "application/json")
+            if m:
+                result = safe_photo(row["photo"]) if row and row["photo"] else None
+                return self.reply(200, *result, cache="public, max-age=300") if result else self.reply(404, b"", "text/plain")
+            payload = {"categories": CATEGORIES, "bot": username, "channel": channel,
+                       "demo": not bool(username),
+                       "products": [{"id": str(p["id"]), "title": p["title"], "price": p["price"],
+                                     "sizes": json.loads(p["sizes"]), "colors": json.loads(p["colors"]),
+                                     "category": p["category"], "photo": f"/photo/{p['id']}" if p["photo"] and api else None}
+                                    for p in rows]}
+            return self.reply(200, json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True
+
+    return Server((host, port), Handler)

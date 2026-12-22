@@ -1,0 +1,76 @@
+# DonWear v3 · Telegram bot + katalog sayti
+
+## Avval xavfsiz ko‘rib chiqish
+
+ZIP’ni yangi papkaga oching va `PREVIEW-WINDOWS.cmd`ni bosing. Brauzerda alohida namuna katalogi ochiladi. Telefon ko‘rinishi, toifalar, qidiruv, sevimlilar va savatni ko‘rish mumkin. Bu rejim token so‘ramaydi, haqiqiy buyurtma yubormaydi va v2 bazasiga tegmaydi. `python preview.py` ham xuddi shu rejim.
+
+## Eski versiya bilan farqi
+
+- Eski ZIP’dagi HTML, CSS va JavaScript’da katalog, sevimlilar, savat va o‘lcham kalkulyatori bor edi. Mahsulotlar kodga yozilgan. Botdagi `/add` ularni saqlamagan yoki saytga uzatmagan; eski bot sayt savatini qabul qiladigan buyruqqa ega emas edi. Brauzer tasdiqlashga ulanamasa ham, xabar buyurtma qabul qilingandek ko‘rinardi.
+- v3 katalogi bot SQLite bazasidan bir xil mahsulotlarni oladi. Toifalar, qidiruv, variantlar, sevimlilar va savat telefon/kompyuterga mos. Sevimlilar va savat shu brauzerda qoladi. O‘lcham bo‘limi ishonchsiz bo‘y/vazn hisoblagichi o‘rniga o‘lchash bo‘yicha yo‘l ko‘rsatadi.
+- «Telegram’da davom etish» savatni botga ochadi. Mijoz botda variantlar va narxlarni yana ko‘rib tasdiqlaydi. Saytning o‘zi buyurtma yoki to‘lov qabul qildim demaydi. Har xil variantlar alohida buyurtma raqami oladi; miqdor saqlanadi. Bir savatda 4 ta variantgacha, har biridan 5 donagacha.
+- Oddiy web-katalog uchun admin paroli yoki bot tokeni kerak emas va ular brauzerga berilmaydi. Mahsulot rasmiga Telegram faylidan server orqali xavfsiz so‘rov qilinadi. Rasm vaqtincha chiqmasa, umumiy DonWear rasmi ko‘rinadi.
+- Eski sayt va kanalga hech narsa joylanmagan. Eski ZIP ichida qolgan tokenni ishlatmang. v2 uchun almashtirgan amaldagi tokenni faqat maxfiy sozlama oynasida saqlang; uni qayta almashtirish shart emas, agar yangi token oshkor qilinmagan bo‘lsa.
+
+## v2 dan v3 ga o‘tish
+
+1. Avval namuna rejimini tekshiring. O‘tishga tayyor bo‘lganda Windows botini Ctrl+C bilan yoping. Bir token bilan ikki botni bir vaqtda ishga tushirmang.
+2. `%LOCALAPPDATA%/DonWear/donwear.sqlite3` faylidan mahalliy zaxira oling. Zaxirani GitHub yoki chatga yuklamang; unda buyurtmalar bor. v3 Windows ishga tushirgichi shu bazadan foydalanadi va eski mahsulot/buyurtma raqamlarini saqlab qoladi. Ishlayotgan bazani ko‘chirmang. v2 tasodifan to‘xtasa, mavjud faylni almashtirmasdan yoqish mumkin; lekin v3’da olingan buyurtmalarni saqlash uchun v3 bazasining eng so‘nggi nusxasini asrang.
+3. v3 papkasidan `START-WINDOWS.cmd`ni bosing va odatdagi ma’lumotlarni kiriting. Bot ishga tushgach, shu kompyuterda `http://127.0.0.1:8765/` haqiqiy katalogni ko‘rsatadi. Birorta faol mahsulot bo‘lmasa katalog bo‘sh bo‘lishi normal. Telefon yoki boshqa mijoz bu manzilni ocholmaydi.
+4. Telegram’da avval `/autopost off` holatini tekshiring. Faol mahsulot qo‘shing yoki sinov mahsulotini qo‘shib, katalogda ko‘ring. Sayt savatini Telegram’da tasdiqlang, admin xabarini va `/orders`ni tekshiring. Sinovdan keyin buyurtmani bekor qilib, mahsulotni yashiring.
+
+## Mijozlar uchun ommaviy sayt va Telegram Mini App
+
+DonWear sayti jonli katalog bilan ishlashi uchun ushbu paketdagi Python veb-xizmat va bot birga ishlashi kerak. GitHub Pages faqat statik fayllarni beradi, ushbu jonli katalogni o‘zicha yuritmaydi. HTTPS manzili bo‘lgan doimiy Python web service va doimiy disk ishlating. Faqat bitta nusxa; bot polling qiladi. Bu paket webhook yoki to‘lov tizimini talab qilmaydi.
+
+- Ishga tushirish: `python main.py`; tashqi serverda `PORT`ni hosting beradi. Sog‘lomlik tekshiruvi: `/healthz`.
+- `DB_PATH`ni doimiy diskka, masalan `/var/data/donwear.sqlite3`ga qo‘ying. Windows nusxasi to‘xtagach, zaxirani maxfiy tarzda serverga o‘tkazing. Masalan, Render’da veb-xizmatga doimiy disk ulash uchun pullik hisob talab qilinishi mumkin; tarifni tanlashdan oldin narxni tekshiring.
+- `BOT_TOKEN`, `ADMIN_ID`, `CHANNEL_ID`ni xizmat sozlamasida kiriting. `WEB_PUBLIC_URL`ga aynan veb-xizmatning HTTPS asosiy manzilini qo‘ying, masalan `https://your-donwear-service.example`. `/shop` shu manzilni Telegram tugmasi sifatida ochadi. Eski ko‘k «Do‘kon» tugmasi eski GitHub saytini ochayotgan bo‘lsa, faqat yangi HTTPS sayt sinovdan o‘tgach BotFather’dagi Menu Button URL’ini yangilang.
+- Avval avtomatik post o‘chiq holatda bitta sinov buyurtmasi yuboring. Jarayonni qayta boshlaganda buyurtma saqlanganini va surat/mahsulot ochilganini tekshiring. Tekshiruvdan keyin kanalga mijozlarni yo‘naltiring.
+- O‘ziga yoki boshqa qurilmaga sinov havolasi tarqatishdan oldin sayt narx va variantlarini ko‘rib tekshiring. Buyurtma vebda emas, Telegram chatida tasdiqlanadi. Bot Pinduoduo’da xarid qilmaydi, to‘lov olmaydi va manzil so‘ramaydi.
+
+## Bir martalik ulash
+
+1. Telegram’da faqat rasmiy @BotFather orqali aynan DonWear botining **eski tokenini bekor qiling** va yangilang. Yangi tokenni GitHub, ZIP, chat yoki kodga yozmang. Eski boshqa bot jarayoni ishlayotgan bo‘lsa, avval uni to‘xtating. Telegram polling va webhookni birga ishlatmaydi; eski webhook bo‘lsa, yangi xizmatga o‘tishdan oldin uni xavfsiz sozlama orqali o‘chiring.
+2. Kanalda **Administrators → Add Admin** orqali DonWear botini qo‘shing. Faqat **Post Messages** huquqini bering; o‘chirish, tahrirlash yoki admin qo‘shish huquqi shart emas. Shaxsiy akkauntingizni botga bermang. Birinchi sinov uchun xususiy test kanalini ishlating.
+3. **Windows’da hozir sinash:** ZIP faylni oching, `START-WINDOWS.cmd`ni ishga tushiring. Terminal yangi tokenni yashirib kiritadi, bot aynan @donwear_shop_bot ekanini tekshiradi va kanal huquqi yetarli bo‘lsa botni yoqadi. Token diskka yozilmaydi, shuning uchun har yangi ishga tushirishda yana kiritiladi. Buyurtmalar `%LOCALAPPDATA%\DonWear` papkasida qoladi.
+
+   **Doimiy server yoki qo‘lda sozlash:** Python 3.11+ bo‘lgan doimiy ishlaydigan kompyuterda yoki bitta doimiy worker’da maxfiy muhit o‘zgaruvchilarini sozlang:
+
+   | Nomi | Qiymati |
+   | --- | --- |
+   | `BOT_TOKEN` | BotFather bergan yangi maxfiy token |
+   | `ADMIN_ID` | DonWear egasining raqamli Telegram foydalanuvchi ID raqami, @username emas |
+   | `CHANNEL_ID` | Kanalning @username’i yoki xususiy kanalning raqamli `-100…` ID si |
+   | `DB_PATH` | Saqlanadigan diskdagi SQLite fayli, masalan `/var/data/donwear.sqlite3`. Mahalliy kompyuterda ixtiyoriy: standart `data/donwear.sqlite3` |
+
+   Tekshiruv: `python main.py --check` kanalni va post huquqini xabar yubormasdan tekshiradi. Start: `python main.py`. Kutubxona o‘rnatish shart emas. Bir vaqtda faqat bitta nusxani ishlating. Mahalliy kompyuter o‘chsa, bot ham to‘xtaydi. Render’da doimiy disk bilan background worker mos; diskni ulash va hosting tarifini tasdiqlash alohida. Vaqtinchalik diskka jonli buyurtmalarni qo‘ymang.
+
+4. Botga shaxsiy chatda `/start` yozing, keyin `/panel`. `/autopost on` kanal huquqini tekshiradi va faqat keyin qo‘shilgan mahsulotlarni avtomatik chiqaradi. `/autopost off` darhol yangi postlarni to‘xtatadi va kutayotgan navbatni bekor qiladi. Testdan haqiqiy kanalga o‘tishda avval `/autopost off`, so‘ng `CHANNEL_ID`ni yangilang va qayta `/autopost on` yozing.
+
+## Birinchi mahsulot
+
+Botga rasm yuboring va izohiga quyidagi besh qatorni yozing (rasmsiz ham bo‘ladi). Misoldagi narxni haqiqiy narx bilan almashtiring:
+
+```text
+/add
+Qora klassik ko‘ylak
+250000
+M,L,XL
+Qora,Oq
+ustki
+```
+
+- Mijoz kanal postidagi tugmani bosib, botni ochadi, o‘lcham va rangni tanlaydi va yuborishdan oldin ma’lumotlarni ko‘radi. Bot buyurtmani saqlaydi va egasiga xabar berishga urinadi. `/orders` va `/myorders` oxirgi 15 ta yozuvni ko‘rsatadi.
+- Egasi `/status 12 qabul`, `/status 12 yolda`, `/status 12 tayyor` orqali mijozga holat xabarini yuboradi; `bekor` ochiq buyurtmani bekor qiladi. Mijoz botni bloklagan bo‘lsa, holat bazada qoladi.
+- `/hide 12` katalogdan yashiradi va yangi buyurtmani yopadi; eski kanal postini o‘chirmaydi.
+- Telegram javobi noaniq bo‘lsa, post takrorlanmasligi uchun avtomatik qayta yuborilmaydi. `/posts` orqali ko‘ring: `check` holatida kanalni tekshiring, topilmasa `/retry 12`, topilsa `/markposted 12`.
+- Bot faqat kiritilgan narx va variantlardan foydalanadi. To‘lov olmaydi, Pinduoduo’dan tovar sotib olmaydi, shaxsiy chatlarni o‘qimaydi. Ma’lumotlar bazasini hammaga ochiq joyga qo‘ymang va zaxira nusxasini saqlang.
+
+Toifa qatori ixtiyoriy: ustki, pastki, oyoq, look yoki boshqa. Toifa yo‘q mahsulotlar «Boshqa»da chiqadi.
+
+## Tekshirish
+
+`python -m unittest -v` tarmoqqa yoki Telegram akkauntiga ulanmasdan buyurtmaning to‘liq oqimini sinaydi. Ishga tushgach, test kanalda bitta post chiqarib, boshqa Telegram akkauntidan bitta sinov buyurtmasi berib tekshiring. Haqiqiy kanalga o‘tishdan oldin `/autopost off` yozing; test ma’lumotlarini jonli bazaga ko‘chirmaslik uchun yangi `DB_PATH` ishlating.
+
+Brauzer avtomatik sinovi ixtiyoriy: Playwright va Chromium mavjud muhitda `node browser_check.cjs`ni ishga tushiring. Kerak bo‘lsa Chromium faylini `CHROMIUM_BIN` bilan ko‘rsating. Bu sinov ham haqiqiy Telegram botiga murojaat qilmaydi.
