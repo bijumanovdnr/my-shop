@@ -125,6 +125,7 @@ function cartView() {
   }));
   const href = rows.length ? cartLink(rows.map(x => x.c)) : null;
   by("checkout-note").textContent = config.demo ? "Sinov rejimida haqiqiy buyurtma yuborilmaydi." :
+    config.trial ? "Vaqtinchalik sinov: faqat do‘kon egasi test buyurtmasini yuborishi mumkin." :
     rows.length && !href ? "Savat havolasi juda uzun. Variantlar sonini kamaytiring." :
     "Buyurtma faqat Telegram’da tasdiqlagandan keyin yuboriladi.";
   submit.hidden = !href;
@@ -165,7 +166,8 @@ async function load() {
     products = config.products.filter(p => isId(p.id));
     cart = cart.filter(c => { const p = find(c.id); return p && p.sizes[c.size] && p.colors[c.color]; });
     favorites = new Set([...favorites].filter(id => find(id)));
-    by("demo-note").hidden = !config.demo;
+    by("demo-note").hidden = !(config.demo || config.trial);
+    if (config.trial) by("demo-note").textContent = "Sinov rejimi — buyurtmalar vaqtinchalik, faqat do‘kon egasi test qila oladi.";
     if (typeof config.channel === "string" && /^@[A-Za-z0-9_]{5,32}$/.test(config.channel)) {
       by("channel").href = "https://t.me/" + config.channel.slice(1);
       by("channel").hidden = false;

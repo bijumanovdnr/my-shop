@@ -59,10 +59,11 @@ class Telegram:
 
 
 class Shop:
-    def __init__(self, db, api, admin, channel, username, public_url=''):
+    def __init__(self, db, api, admin, channel, username, public_url='', trial=False):
         self.db, self.api, self.admin, self.channel = db, api, admin, channel
         self.username = username
         self.public_url = public_url
+        self.trial = trial
         db.row_factory = sqlite3.Row
         db.executescript("""
         PRAGMA foreign_keys=ON;
@@ -88,6 +89,8 @@ class Shop:
         web_orders.migrate(db)
 
     def send(self, chat, message, **args):
+        if self.trial:
+            message = "🧪 SINOV · Vaqtinchalik ma’lumotlar.\n\n" + message
         return self.api.call("sendMessage", chat_id=chat, text=message, **args)
 
     def best_effort(self, chat, message, **args):
@@ -174,6 +177,8 @@ class Shop:
             self.api.call("answerCallbackQuery", callback_query_id=q["id"])
         except TelegramError:
             pass
+        if self.trial and uid != self.admin:
+            return self.send(uid, "Do‘kon hozir sinovda. Haqiqiy buyurtmalar hali qabul qilinmaydi.")
         data = q.get("data", "")
         if not re.fullmatch(r"[a-z]+:[0-9]{1,18}(?::[0-9]{1,2})?", data):
             return
@@ -259,6 +264,8 @@ class Shop:
                 "Ixtiyoriy 5-qator: ustki, pastki, oyoq, look yoki boshqa.\n"
                 "Avtomatik post: " + ("yoqilgan" if self.setting("autopost") == "on" else "o‘chirilgan")))
         if cmd == "/autopost":
+            if self.trial and arg == "on":
+                return self.send(self.admin, "Sinov rejimida haqiqiy kanalga avtomatik post chiqarilmaydi.")
             if arg == "off":
                 self.set_setting("autopost", "off")
                 with self.db:
@@ -355,9 +362,11 @@ class Shop:
         cmd, mention, arg = match.groups()
         if mention and mention.lower() != self.username.lower():
             return
+        if self.trial and uid != self.admin:
+            return self.send(uid, "Do‘kon hozir sinovda. Haqiqiy buyurtmalar hali qabul qilinmaydi.")
         if cmd == "/start" and arg.startswith("w1_"):
             return web_orders.show(self, uid, arg, update["update_id"])
-        if cmd == "/shop":
+        if cmd == "/shop" or (cmd == "/start" and not arg.strip() and self.public_url):
             if not self.public_url:
                 return self.send(uid, "Onlayn sayt hali ulanmagan. Telegram katalogi: /catalog")
             markup = {"keyboard": [[{"text": "🛍 Do‘kon sayti", "web_app": {"url": self.public_url}}]],
@@ -375,7 +384,7 @@ class Shop:
 
     def publish_one(self, now=None):
         now = int(time.time()) if now is None else now
-        if self.setting("autopost") != "on":
+        if self.trial or self.setting("autopost") != "on":
             return
         row = self.db.execute("SELECT * FROM products WHERE active=1 AND post='queued' AND post_at<=? "
                               "ORDER BY id LIMIT 1", (now,)).fetchone()
@@ -409,6 +418,7 @@ def main():
     if sys.argv[1:] not in ([], ["--check"]):
         raise SystemExit("Usage: python main.py [--check]")
     check = sys.argv[1:] == ["--check"]
+    trial = os.environ.get("DONWEAR_TRIAL") == "1"
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     token = os.environ.get("BOT_TOKEN", "")
     admin = os.environ.get("ADMIN_ID", "")
@@ -425,6 +435,10 @@ def main():
     api = Telegram(token)
     try:
         me = api.call("getMe")
+        if trial and me.get("username", "").lower() != "donwear_shop_bot":
+            raise SystemExit("Configured token is not for @donwear_shop_bot. No messages sent.")
+        if trial and api.call("getWebhookInfo").get("url"):
+            raise SystemExit("Existing webhook is active. Stop the old integration before testing.")
         if check:
             chat = api.call("getChat", chat_id=channel)
             membership = api.call("getChatMember", chat_id=chat["id"], user_id=me["id"])
@@ -452,13 +466,13 @@ def main():
             if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
                 or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
                 raise SystemExit("WEB_PUBLIC_URL must be a bare public HTTPS site origin.")
-        shop = Shop(db, api, int(admin), channel, me["username"], public_url)
+        shop = Shop(db, api, int(admin), channel, me["username"], public_url, trial=trial)
         server = None
         port = os.environ.get("PORT") or os.environ.get("DONWEAR_WEB_PORT")
         if port:
             host = "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1"
             public_channel = channel if channel.startswith("@") else None
-            server = make_http(path, host, int(port), me["username"], public_channel, api)
+            server = make_http(path, host, int(port), me["username"], public_channel, api, trial=trial)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             LOG.info("Storefront listening on %s:%s.", host, port)
         offset = int(shop.setting("offset", "0"))

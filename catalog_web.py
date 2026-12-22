@@ -24,7 +24,7 @@ CSP = ("default-src 'self'; script-src 'self' https://telegram.org; "
 LOG = logging.getLogger("donwear")
 
 
-def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, api=None):
+def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, api=None, trial=False):
     assets = {route: ((WEB / name).read_bytes(), mime) for route, (name, mime) in ASSETS.items()}
     db_uri = Path(path).resolve().as_uri() + "?mode=ro"
     photo_cache, lock = OrderedDict(), threading.Lock()
@@ -120,7 +120,7 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
                 result = safe_photo(row["photo"]) if row and row["photo"] else None
                 return self.reply(200, *result, cache="public, max-age=300") if result else self.reply(404, b"", "text/plain")
             payload = {"categories": CATEGORIES, "bot": username, "channel": channel,
-                       "demo": not bool(username),
+                       "demo": not bool(username), "trial": bool(trial),
                        "products": [{"id": str(p["id"]), "title": p["title"], "price": p["price"],
                                      "sizes": json.loads(p["sizes"]), "colors": json.loads(p["colors"]),
                                      "category": p["category"], "photo": f"/photo/{p['id']}" if p["photo"] and api else None}

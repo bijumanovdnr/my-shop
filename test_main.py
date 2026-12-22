@@ -85,6 +85,29 @@ class ShopTest(unittest.TestCase):
         self.assertIn("Hali buyurtma yo‘q", self.api.actions[-1][1]["text"])
         self.assertNotIn("uid", post["caption"])
 
+    def test_trial_limits_orders_and_posts_to_owner(self):
+        self.app.trial = True
+        self.app.public_url = "https://example.com"
+        self.msg(1, "/start")
+        self.assertEqual(self.api.actions[-1][1]["reply_markup"]["keyboard"][0][0]["web_app"]["url"],
+                         self.app.public_url)
+        self.msg(1, "/autopost on")
+        self.assertNotEqual(self.app.setting("autopost"), "on")
+        self.add()
+        self.app.set_setting("autopost", "on")
+        with self.db:
+            self.db.execute("UPDATE products SET post='queued'")
+        self.app.publish_one()
+        self.assertEqual(self.channel_posts(), [])
+        self.msg(4, "/start w1_1-0-0-1")
+        self.click(4, "buy:1")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM web_drafts").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM drafts").fetchone()[0], 0)
+        self.msg(1, "/start w1_1-0-0-1")
+        nonce = self.sequence
+        self.click(1, f"webok:{nonce}")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM orders").fetchone()[0], 1)
+
     def test_authorization_validation_and_default_disabled(self):
         self.add(uid=4)
         self.add(kind="group")

@@ -1,4 +1,4 @@
-"""Open a local, isolated preview. Never access the real bot or database."""
+"""Local preview; on Render, a configured token activates the isolated owner-only trial."""
 import json
 import os
 import sqlite3
@@ -50,4 +50,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if os.environ.get("PORT") and os.environ.get("BOT_TOKEN"):
+        # Free Render has no durable disk; never use an existing production DB here.
+        with tempfile.TemporaryDirectory(prefix="donwear-trial-") as folder:
+            os.environ["DB_PATH"] = str(Path(folder) / "trial.sqlite3")
+            os.environ["DONWEAR_TRIAL"] = "1"
+            sys.argv[:] = [sys.argv[0]]
+            from main import main as bot_main
+            bot_main()
+    else:
+        main()
