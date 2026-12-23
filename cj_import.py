@@ -137,19 +137,102 @@ def run_probe(shop,client=None):
             continue
     raise CJError("Mahsulot varianti sinovdan o‘tmadi.")
 
+def usd_rate():
+    url = "https://cbu.uz/uz/arkhiv-kursov-valyut/json/"
+    with urllib.request.urlopen(url, timeout=10) as reply:
+        rows = json.loads(reply.read(500000))
+    row = next(r for r in rows if r["Ccy"] == "USD")
+    rate = number(row["Rate"]) / number(row["Nominal"])
+    if not 1000 < rate < 100000:
+        raise CJError("USD kursini tekshiring.")
+    return str(rate)
+
+def batch(store, client, now):
+    if store.setting("cj:enabled","on") != "on":
+        return
+    if int(store.setting("cj:next","0")) > now:
+        return
+    store.set_setting("cj:next", now + 1800)
+    try:
+        fx = usd_rate()
+    except Exception:
+        fx = ""
+    terms = store.setting("cj:terms","hoodie").split(",")[:4]
+    tariff = json.loads(store.setting("cj:tariff","{}"))
+    collected = {}
+    for term in terms:
+        for item in client.search(term.strip())[:3]:
+            pid = str(item["id"])
+            if pid in collected:
+                continue
+            try:
+                data = client.detail(pid)
+            except CJError:
+                continue
+            data["updated"] = now
+            data["exchange"] = fx
+            if tariff and fx:
+                for v in data["variants"]:
+                    v["estimate"] = price_usz(v["usd"],v["grams"],tariff["domestic"],tariff["cargo"],fx,tariff["margin"])
+            save_draft(store,data)
+            collected[pid] = len(data["variants"])
+    if not collected:
+        raise CJError("CJ kiyim qidiruvida natija yo‘q.")
+    store.set_setting("cj:batch",json.dumps({"time":now,"fx":fx,"products":collected}))
+    store.set_setting("cj:next",now+6*3600)
+    LOG.info("CJ batch OK products=%s variants=%s exchange=%s priced=%s",
+             len(collected),sum(collected.values()),bool(fx),bool(tariff and fx))
+
 def startup_probe(db_url):
     if not os.environ.get("CJ_API_KEY") or not db_url: return
     from storage import Postgres
     db=Postgres(db_url)
     class Store:
+        def setting(self,k,default=""):
+            row=db.execute("SELECT value FROM settings WHERE key=?",(k,)).fetchone()
+            return row["value"] if row else default
         def set_setting(self,k,v):
             with db:
                 db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(k,str(v)))
-    try:
-        run_probe(Store())
-    except Exception as exc:
-        LOG.warning("CJ probe failed: %s", str(exc) if isinstance(exc,CJError) else type(exc).__name__)
-    finally: db.close()
+    while True:
+        try:
+            batch(Store(),Client(),int(time.time()))
+        except Exception as exc:
+            LOG.warning("CJ batch failed: %s", type(exc).__name__)
+        finally:
+            db.close()
+        time.sleep(900)
+
+def auto_settings(shop,arg):
+    if arg in ("on","off"):
+        shop.set_setting("cj:enabled",arg)
+        if arg=="on": shop.set_setting("cj:next",0)
+    elif arg.startswith("search "):
+        terms=arg[7:].strip()
+        if not re.fullmatch(r"[A-Za-z0-9 -]{1,45}(,[A-Za-z0-9 -]{1,45}){0,3}",terms):
+            raise CJError("/cjauto search hoodie,t-shirt")
+        shop.set_setting("cj:terms",terms)
+        shop.set_setting("cj:next",0)
+    elif arg.startswith("price "):
+        parts=arg.split()
+        if len(parts)!=4: raise CJError("/cjauto price KARGO_USD_KG XITOY_USD USTAMA_FOIZ")
+        _,cargo,domestic,margin=parts
+        price_usz(1,500,domestic,cargo,12000,margin)
+        shop.set_setting("cj:tariff",json.dumps(dict(cargo=cargo,domestic=domestic,margin=margin)))
+        shop.set_setting("cj:next",0)
+    report=json.loads(shop.setting("cj:batch","{}"))
+    lines=["CJ avtomatik import · "+shop.setting("cj:enabled","on"),shop.setting("cj:terms","hoodie"),
+           "Kurs: "+(report.get("fx") or "olinmadi"),"Har 6 soatda, server ishlaganda. Faqat qoralama."]
+    for pid in report.get("products",{}):
+        data=json.loads(shop.setting("cj:draft:"+pid,"{}"))
+        variants=data.get("variants",[])
+        if variants:
+            prices=[v["estimate"] for v in variants if "estimate" in v]
+            lines.append(data["title"][:55]+" · "+str(len(variants))+" variant"+
+                         (" · "+shop.money(min(prices))+" dan" if prices else "")+"\n/cjimport "+pid)
+    lines.extend(["/cjauto on yoki /cjauto off","/cjauto search hoodie,t-shirt",
+                  "/cjauto price KARGO_USD_KG XITOY_USD USTAMA_FOIZ"])
+    return shop.send(shop.admin,"\n".join(lines)[:4000])
 
 def draft_message(data):
     rows=[f'{v["vid"]} · {v["option"]} · ${v["usd"]} · {v["grams"]} g' for v in data["variants"][:12]]
@@ -160,6 +243,7 @@ def admin_command(shop, cmd, arg, source):
     client=getattr(shop,"_cj",None)
     if client is None: client=shop._cj=Client()
     try:
+        if cmd=="/cjauto": return auto_settings(shop,arg)
         if cmd=="/cjtest":
             return shop.send(shop.admin,draft_message(run_probe(shop,client)))
         if cmd=="/cjsearch":
