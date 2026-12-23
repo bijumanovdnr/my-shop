@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import threading
 import web_orders
+import cj_import
 from storage import Postgres
 from catalog_web import make_http, CATEGORIES
 from urllib.parse import urlsplit
@@ -44,6 +45,10 @@ ADMIN_COMMANDS = [
     ("posts", "Kanal postlari holatini ko‘rish"),
     ("retry", "Tasdiqlanmagan postni qayta urinish"),
     ("markposted", "Postni chiqdi deb belgilash"),
+    ("cjtest", "CJ API va maxfiy import sinovi"),
+    ("cjsearch", "CJ mahsulot qidirish"),
+    ("cjimport", "CJ mahsulotni xomaki yuklash"),
+    ("cjpublish", "CJ variantini narx bilan e’lon qilish"),
 ]
 MENU_ACTIONS = {"🛍 Katalog": "/catalog", "📦 Buyurtmalarim": "/myorders",
                 "ℹ️ Yordam": "/help", "⚙️ Admin panel": "/panel",
@@ -389,6 +394,8 @@ class Shop:
         return chat["id"]
 
     def admin_command(self, cmd, arg, msg, source):
+        if cmd in ("/cjtest", "/cjsearch", "/cjimport", "/cjpublish"):
+            return cj_import.admin_command(self, cmd, arg, source)
         if cmd == "/reply":
             target, _, body = arg.partition(" ")
             if re.fullmatch(r"[1-9][0-9]{0,17}",target) and body:
@@ -420,7 +427,7 @@ class Shop:
                 return self.button(label,f"manage:{n}")
             return self.send(self.admin,"DON WEAR · Boshqaruv\nKanalga avtomatik post " +
                 ("yoqilgan" if self.setting("autopost") == "on" else "o‘chirilgan") +
-                "\nKanalda mahsulot postini #donwear bilan boshlang.",
+                "\nKanalda mahsulot postini #donwear bilan boshlang.\nCJ: /cjtest · /cjsearch · /cjimport · /cjpublish",
                 reply_markup=self.keys((key("＋ Mahsulot qo‘shish",1),),
                 (key("📦 Buyurtmalar",2),key("🚚 Holat",6)),
                 (key("🛍 Mahsulotlar",3),key("📷 Rasm qo‘shish",5)),
@@ -770,6 +777,8 @@ def main():
                     shop.set_setting("autopost","on")
             LOG.info("Channel sync: %s", "ready" if shop.sync else "permission unavailable")
         configure_bot(api, int(admin), trial=trial)
+        if url and os.environ.get("CJ_API_KEY"):
+            threading.Thread(target=cj_import.startup_probe, args=(url,), daemon=True).start()
         offset = int(shop.setting("offset", "0"))
         LOG.info("DonWear started. Press Ctrl+C to stop.")
         pending = True
@@ -814,3 +823,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
