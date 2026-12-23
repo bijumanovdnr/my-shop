@@ -205,6 +205,20 @@ class RelayTest(unittest.TestCase):
         self.app.trial = self.app.relay = True
         self.msg(1, "/autopost on")
 
+    def test_panel_is_private_and_gallery_is_saved(self):
+        self.enable()
+        self.click(9,"manage:1")
+        self.assertIsNone(self.app.panel_step)
+        self.click(1,"manage:1")
+        self.msg(1,"Ko‘ylak\n250000\nM,L\nOq\nustki",photo=True)
+        pid=self.sequence
+        self.assertEqual(self.app.product(pid)["title"],"Ko‘ylak")
+        self.click(1,"manage:5")
+        self.msg(9,f"/photo {pid}",photo=True)
+        self.assertFalse(self.app.setting(f"gallery:{pid}"))
+        self.msg(1,str(pid),photo=True)
+        self.assertIn("test-file-id",self.app.setting(f"gallery:{pid}"))
+
     def test_channel(self):
         self.enable()
         post = dict(chat={"id":-5},message_id=34,caption="#donwear\nShim\n50000\nL\nOq\npastki")

@@ -115,6 +115,7 @@ class Shop:
         self.username = username
         self.public_url = public_url
         self.trial = trial
+        self.panel_step = None
         self.relay = False
         self.sync = False
         self.persistent = isinstance(db, Postgres)
@@ -290,6 +291,21 @@ class Shop:
         if self.trial and not self.relay and uid != self.admin and action not in ("page", "view"):
             return self.send(uid, "🤍 Qiziqishingiz uchun rahmat! Haqiqiy buyurtmalar hali ochilmagan.")
         num = int(value)
+        if uid == self.admin and action == "manage":
+            self.panel_step = None
+            cmds = {0:"/panel", 2:"/orders", 3:"/posts"}
+            if num in cmds:
+                return self.admin_command(cmds[num],"",{},update["update_id"])
+            prompts = {
+                1: "Rasm izohiga yoki xabarga 5 qator yozing. Saqlanganda kanalga ham chiqishi mumkin.\n\nKlassik ko‘ylak\n250000\nM,L,XL\nQora,Oq\nustki\n\nToifalar: ustki, pastki, oyoq, look, boshqa.",
+                4: "Mahsulot raqami va yangi narxini kiriting. Masalan, 12 180000",
+                5: "Qo‘shimcha rasmni yuboring. Rasm izohiga faqat mahsulot raqamini yozing.",
+                6: "Buyurtma raqami va holatini yozing. Masalan, 12 qabul. Holatlar: qabul, yolda, tayyor, bekor.",
+                7: "Yashiriladigan mahsulot raqamini yuboring. Kanal posti saqlanadi."}
+            if num in prompts:
+                self.panel_step = num
+                return self.send(uid,prompts[num],reply_markup=self.keys((self.button("‹ Orqaga","manage:0"),)))
+            return
         if action in ("webok", "webstop") and not extras:
             return web_orders.confirm(self, uid, num, cancel=action == "webstop")
         if action == "page":
@@ -399,13 +415,26 @@ class Shop:
                 self.db.execute("DELETE FROM drafts WHERE product=?", (row["id"],))
             return self.send(self.admin,"Narx yangilandi.")
         if cmd == "/panel":
-            return self.send(self.admin, ("DON WEAR boshqaruvi\n"
-                "🛍 /add · /price · /hide · /shop\n📦 /orders · /status · /reply\n📣 /posts · /retry · /markposted\nKanalda birinchi qatorga /add o‘rniga #donwear yozing.\n"
-                "/autopost on yoki /autopost off\n"
-                "Mahsulot qo‘shish: xabar yoki surat izohiga yozing:\n"
-                "/add\nMahsulot nomi\n250000\nM,L,XL\nQora,Oq\n"
-                "Ixtiyoriy 5-qator: ustki, pastki, oyoq, look yoki boshqa.\n"
-                "Avtomatik post: " + ("yoqilgan" if self.setting("autopost") == "on" else "o‘chirilgan")))
+            self.panel_step = None
+            def key(label,n):
+                return self.button(label,f"manage:{n}")
+            return self.send(self.admin,"DON WEAR · Boshqaruv\nKanalga avtomatik post " +
+                ("yoqilgan" if self.setting("autopost") == "on" else "o‘chirilgan") +
+                "\nKanalda mahsulot postini #donwear bilan boshlang.",
+                reply_markup=self.keys((key("＋ Mahsulot qo‘shish",1),),
+                (key("📦 Buyurtmalar",2),key("🚚 Holat",6)),
+                (key("🛍 Mahsulotlar",3),key("📷 Rasm qo‘shish",5)),
+                (key("Narxni o‘zgartirish",4),key("Yashirish",7))))
+        if cmd == "/photo":
+            if not msg.get("photo") or not re.fullmatch(r"[1-9][0-9]{0,17}",arg) or not self.product(int(arg)):
+                return self.send(self.admin,"Rasm izohiga /photo va mahsulot raqamini yozing.")
+            key = "gallery:" + arg
+            gallery = json.loads(self.setting(key,"[]"))
+            image = msg["photo"][-1]["file_id"]
+            if image in gallery or len(gallery) >= 5:
+                return self.send(self.admin,"Rasm bor yoki 5 ta qo‘shimcha rasm limiti to‘lgan.")
+            self.set_setting(key,json.dumps(gallery+[image]))
+            return self.send(self.admin,f"✅ #{arg} uchun rasm saytda saqlandi.")
         if cmd == "/autopost":
             if self.trial and not self.relay and arg == "on":
                 return self.send(self.admin, "Kanalga yuborish yopiq.")
@@ -559,6 +588,11 @@ class Shop:
             return
         body = (msg.get("text") or msg.get("caption") or "").strip()
         body = MENU_ACTIONS.get(body, body)
+        if uid == self.admin and self.panel_step:
+            step, self.panel_step = self.panel_step, None
+            if not body.startswith("/"):
+                cmd = {1:"/add",4:"/price",5:"/photo",6:"/status",7:"/hide"}[step]
+                return self.admin_command(cmd,body,msg,update["update_id"])
         if body == "/":
             return self.help(uid)
         match = re.match(r"^(/\w+)(?:@(\w+))?(?:\s+|$)([\s\S]*)$", body)

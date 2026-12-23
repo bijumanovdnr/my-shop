@@ -27,8 +27,11 @@ function button(text, cls, onClick) {
 }
 function persist() {
   store("favorites", [...favorites]); store("cart", cart);
+  by("fav-count").hidden = !favorites.size; by("cart-count").hidden = !cart.length;
   by("fav-count").textContent = favorites.size;
-  by("cart-count").textContent = cart.reduce((n, x) => n + x.qty, 0);
+  const qty=cart.reduce((n,x)=>n+x.qty,0);
+  by("cart-count").textContent=qty;
+  by("cart-short").textContent=qty ? "Savat · "+qty : "Savat";
 }
 function toast(msg) {
   const node = by("toast");
@@ -42,10 +45,14 @@ function open(id) {
   for (const d of doc.querySelectorAll("dialog[open]")) if (d !== target) d.close();
   if (!target.open) target.showModal();
 }
+let seen = read("seen", []);
+if (!Array.isArray(seen)) seen = [];
 function filters() {
-  const all = [["all", "Barchasi"], ...Object.entries(config.categories ?? {})];
+  const all = [["all", "Barchasi"], ["new","Yangi kelganlar"],["seen","Ko‘rilganlar"],...Object.entries(config.categories ?? {})];
   by("filters").replaceChildren(...all.map(([key, label]) => {
-    const b = button(label, "quiet", () => { category = key; filters(); render(); });
+    const b = button(label, "quiet", () => { category = key;
+      for (const el of by("filters").children) el.setAttribute("aria-pressed",String(el===b));
+      render(); });
     b.setAttribute("aria-pressed", String(category === key)); return b;
   }));
 }
@@ -53,13 +60,16 @@ function productView(p) {
   const card = make("article", undefined, "card");
   const pic = make("div", undefined, "pic");
   const img = make("img");
-  img.src = p.photo || "/placeholder.svg";
+  img.onclick = () => select(p);
+  img.src = p.photo || p.gallery?.[0] || "/placeholder.svg";
   img.alt = p.photo ? p.title : "";
   img.loading = "lazy";
   img.addEventListener("error", () => { if (!img.src.endsWith("/placeholder.svg")) img.src = "/placeholder.svg"; });
   const fav = button(favorites.has(p.id) ? "♥" : "♡", "quiet favorite", () => {
     if (favorites.has(p.id)) favorites.delete(p.id); else favorites.add(p.id);
-    persist(); render(); favoritesView();
+    persist();
+    fav.textContent = favorites.has(p.id) ? "♥" : "♡";
+    fav.setAttribute("aria-pressed",String(favorites.has(p.id)));
   });
   fav.setAttribute("aria-pressed", String(favorites.has(p.id)));
   fav.setAttribute("aria-label", p.title + " · sevimlilarga");
@@ -72,20 +82,48 @@ function productView(p) {
 function render() {
   if (!loaded) return;
   const q = by("search").value.trim().toLocaleLowerCase("uz");
-  const visible = products.filter(p => (category === "all" || p.category === category) &&
+  const pool = category==="seen" ? seen.map(find).filter(Boolean) :
+    category==="new" ? products.slice(0,8) : products.filter(p => category==="all" || p.category===category);
+  const visible = pool.filter(p =>
     [p.title, config.categories?.[p.category] || "", ...p.colors, ...p.sizes].join(" ").toLocaleLowerCase("uz").includes(q));
   by("catalog-state").textContent = visible.length ? visible.length + " ta mahsulot" :
-    products.length ? "Bu qidiruvda mahsulot topilmadi." : "Yangi liboslar tez orada. Yangiliklarni Telegram kanalimizda kuzating.";
+    category==="seen" && !pool.length ? "Ko‘rgan liboslaringiz shu yerda saqlanadi." : products.length ? "Bu qidiruvda mahsulot topilmadi." : "Yangi liboslar tez orada. Yangiliklarni Telegram kanalimizda kuzating.";
   by("grid").replaceChildren(...visible.map(productView));
 }
 function select(p) {
   selected = p;
+  seen = [p.id,...seen.filter(id => id!==p.id)].slice(0,16);
+  store("seen",seen);
+  const pictures = [p.photo,...(p.gallery || [])].filter(Boolean);
+  const gallery = by("gallery"), pages = by("pages");
+  gallery.replaceChildren(); pages.replaceChildren();
+  pictures.forEach((src,i)=>{
+    const img = make("img");
+    img.src = src; img.alt = p.title+" "+(i+1); img.loading = i ? "lazy" : "eager";
+    gallery.append(img);
+    if (pictures.length>1) {
+      const dot = button("", "page",()=>gallery.scrollTo({left:i*gallery.clientWidth,behavior:motion()?"smooth":"auto"}));
+      dot.setAttribute("aria-label",(i+1)+"-rasm"); pages.append(dot);
+    }
+  });
+  gallery.onscroll = () => Array.from(pages.children).forEach((dot,i) =>
+    dot.setAttribute("aria-pressed",String(Math.round(gallery.scrollLeft/gallery.clientWidth)===i)));
+  by("share").hidden = !config.bot;
   by("product-title").textContent = p.title;
   by("product-price").textContent = money(p.price);
   [[by("size"), p.sizes], [by("color"), p.colors]].forEach(([node, options]) => {
     node.replaceChildren(...options.map((v, i) => { const opt = make("option", v); opt.value = i; return opt; }));
   });
   open("product-dialog");
+  gallery.scrollLeft=0; gallery.onscroll();
+  by("product-dialog").scrollTop=0;
+  by("swatches").replaceChildren(...p.colors.map((name,i)=>{
+    const swatch=button(name,"quiet",()=>{by("color").value=i; syncColors();});
+    const code=palette[name.trim().toLowerCase()];
+    if (code) {const chip=make("i");chip.style.backgroundColor=code;swatch.prepend(chip);}
+    return swatch;
+  }));
+  syncColors();
 }
 function favoritesView() {
   const rows = [...favorites].map(find).filter(Boolean);
@@ -145,17 +183,19 @@ by("add").addEventListener("click", () => {
   if (same && same.qty === 5) return toast("Bir variantdan ko‘pi bilan 5 dona.");
   if (!same && cart.length === 4) return toast("Bir savatda ko‘pi bilan 4 ta variant.");
   if (same) same.qty++; else cart.push(line);
-  persist(); by("product-dialog").close(); turn(3); toast("Savatga qo‘shildi.");
+  const origin = by("add").getBoundingClientRect();
+  persist(); by("product-dialog").close(); turn(3); fly(origin); toast("Savatga qo‘shildi.");
 });
 for (const d of doc.querySelectorAll("dialog")) {
   d.querySelector(".close").addEventListener("click", () => d.close());
 }
 by("size-open").addEventListener("click", () => open("size-dialog"));
-by("search").addEventListener("input", render);
+let renderFrame;
+by("search").addEventListener("input",()=>{cancelAnimationFrame(renderFrame); renderFrame=requestAnimationFrame(render);});
 by("search-form").addEventListener("submit", e => e.preventDefault());
 by("load-again").addEventListener("click", load);
 async function load() {
-  by("load-again").hidden = true;
+  by("skeleton").hidden = false; by("load-again").hidden = true;
   try {
     const response = await fetch("/api/catalog", {cache:"no-store"});
     if (!response.ok) throw Error("catalog");
@@ -173,7 +213,7 @@ async function load() {
   } catch {
     by("catalog-state").textContent = "Katalog yuklanmadi. Aloqani tekshirib qayta urinib ko‘ring.";
     by("load-again").hidden = false;
-  }
+  } finally { by("skeleton").hidden = true; }
 }
 persist();
 load();
@@ -207,7 +247,8 @@ function tick(nav = false) {
 doc.addEventListener("click", e => {
   if (e.target.closest("button:not(#sound), a") && !dial.contains(e.target)) tick();
 }, true);
-function positionTabs() {
+function positionTabs(delta=0) {
+  by("cart-short").hidden = current!==1 || !!delta;
   tabs.forEach((tab, i) => {
     const d = (i-current+5)%4-1;
     const last = Number(tab.dataset.angle ?? d);
@@ -216,7 +257,10 @@ function positionTabs() {
     tab.dataset.angle = angle;
     tab.inert = d === 2;
     tab.setAttribute("aria-current", String(!d));
-    tab.style.transform = 'rotate('+angle*90+'deg) translateY(-102px) rotate('+(-angle*90)+'deg) scale('+(d ? .8 : 1)+')';
+    const t = (angle + delta)*90;
+    const depth = Math.cos(t*Math.PI/180);
+    tab.style.opacity = String(Math.max(0, .79+depth*(depth < 0 ? .98 : .21)));
+    tab.style.transform = 'scaleY(.37) rotate('+t+'deg) translateY(-103px) rotate('+(-t)+'deg) scaleY(2.7027) scale('+(.84+.16*depth)+')';
   });
 }
 function turn(i) {
@@ -225,6 +269,7 @@ function turn(i) {
   for (const d of doc.querySelectorAll("dialog[open]")) d.close();
   if (current < 2) {
     if (!current) by("search").focus({preventScroll:true});
+    else { by("search").blur(); by("search").value=""; category="all"; filters(); render(); }
     by("catalog").scrollIntoView({block:"start"});
   } else {
     if (current === 2) favoritesView(); else cartView();
@@ -236,13 +281,19 @@ function rotateTo(i) {
   try { if (tg?.isVersionAtLeast?.("6.1")) tg.HapticFeedback.selectionChanged(); } catch {}
   turn(i);
 }
+by("cart-short").onclick=()=>turn(3);
 tabs.forEach((tab,i) => tab.onclick = () => rotateTo(i));
 dial.onpointerdown = e => {
   startX = e.clientX;
-  e.target.closest("button")?.setPointerCapture(e.pointerId);
+  (e.target.closest("button") || dial).setPointerCapture(e.pointerId);
+  dial.classList.add("drag");
 };
-dial.onpointercancel = () => { startX = undefined; };
+dial.onpointermove = e => {
+  if (startX!==undefined) positionTabs(Math.min(1, Math.max(-1,(e.clientX-startX)/112)));
+};
+dial.onpointercancel = () => { startX = undefined; dial.classList.remove("drag");positionTabs(); };
 dial.onpointerup = e => {
+  dial.classList.remove("drag");
   const dx = e.clientX - startX;
   startX = undefined;
   if (Math.abs(dx) > 28) {
@@ -250,7 +301,7 @@ dial.onpointerup = e => {
     dial.addEventListener("click", block, {once:true,capture:true});
     setTimeout(() => dial.removeEventListener("click", block, true), 250);
     rotateTo(current + (dx < 0 ? 1 : -1));
-  }
+  } else positionTabs();
 };
 dial.onkeydown = e => {
   if (["ArrowRight","ArrowLeft"].includes(e.key)) {
@@ -261,3 +312,25 @@ for (const d of doc.querySelectorAll("#fav-dialog,#cart-dialog")) d.onclose = ()
   if (!by("fav-dialog").open && !by("cart-dialog").open) { current = 1; positionTabs(); }
 };
 positionTabs();
+
+const palette={qora:"#101010",oq:"#fff",kulrang:"#888",yashil:"#36824b",qizil:"#c33134","ko‘k":"#26539b","ko'k":"#26539b",kok:"#26539b",moviy:"#64bfe7",sariq:"#f5d248",bejeviy:"#d6c6a9",qumrang:"#ceac83",jigarrang:"#754125",pushti:"#e99eba",binafsha:"#8241b3",krem:"#ede1cb"};
+function syncColors(){
+  Array.from(by("swatches").children).forEach((x,i)=>x.setAttribute("aria-pressed",String(i===by("color").selectedIndex)));
+}
+by("color").onchange=syncColors;
+by("share").onclick=()=>{
+  const item="https://t.me/"+config.bot+"?start=p_"+selected.id;
+  const url="https://t.me/share/url?url="+encodeURIComponent(item)+"&text="+encodeURIComponent(selected.title+" · "+money(selected.price));
+  if(tg?.initData && tg.openTelegramLink) tg.openTelegramLink(url);
+  else window.open(url,"_blank","noopener,noreferrer");
+};
+function motion(){return !matchMedia("(prefers-reduced-motion: reduce)").matches;}
+function fly(r){
+  if(!motion())return;
+  const item=make("img");
+  item.src=selected.photo || selected.gallery?.[0] || "/placeholder.svg";
+  item.className="flying";doc.body.append(item);
+  const x=r.left+r.width/2-22,y=r.top;
+  const anim=item.animate([{transform:"translate("+x+"px,"+y+"px)"},{transform:"translate("+(innerWidth/2-22)+"px,"+(innerHeight-92)+"px) scale(.3)",opacity:.2}],{duration:390,easing:"ease-in"});
+  anim.onfinish=()=>item.remove();
+}

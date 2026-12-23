@@ -1,5 +1,6 @@
 """Read-only public storefront. All orders are confirmed inside Telegram."""
 import json
+import base64
 import logging
 import re
 import sqlite3
@@ -26,6 +27,7 @@ LOG = logging.getLogger("donwear")
 
 def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, api=None, trial=False, database_url=None):
     assets = {route: ((WEB / name).read_bytes(), mime) for route, (name, mime) in ASSETS.items()}
+    assets["/cover.webp"] = (base64.b64decode((WEB / "cover.b64").read_bytes()), "image/webp")
     db_uri = Path(path).resolve().as_uri() + "?mode=ro"
     photo_cache, lock = OrderedDict(), threading.Lock()
 
@@ -94,7 +96,7 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
         def do_GET(self):
             route = urlsplit(self.path).path
             if route in assets:
-                return self.reply(200, *assets[route])
+                return self.reply(200, *assets[route], cache="public, max-age=86400" if route == "/cover.webp" else "no-store")
             if route == "/healthz" and database_url:
                 return self.reply(200, b"ok", "text/plain")
             if route == "/healthz":
@@ -104,26 +106,29 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
                 except sqlite3.Error:
                     return self.reply(503, b"not ready", "text/plain")
                 return self.reply(200, b"ok", "text/plain")
-            m = re.fullmatch(r"/photo/([1-9][0-9]{0,17})", route)
+            m = re.fullmatch(r"/photo/([1-9][0-9]{0,17})(?:/([1-5]))?", route)
             if route != "/api/catalog" and not m:
                 return self.reply(404, b"Not found", "text/plain")
             try:
                 with catalog_reader(db_uri, database_url) as db:
                     if m:
-                        row = db.execute("SELECT photo FROM products WHERE id=? AND active=1",
+                        row = db.execute("SELECT photo, (SELECT value FROM settings WHERE key='gallery:' || CAST(products.id AS TEXT)) AS gallery FROM products WHERE id=? AND active=1",
                                          (int(m[1]),)).fetchone()
                     else:
-                        rows = db.execute("SELECT id,title,price,sizes,colors,category,photo FROM products "
+                        rows = db.execute("SELECT id,title,price,sizes,colors,category,photo, (SELECT value FROM settings WHERE key='gallery:' || CAST(products.id AS TEXT)) AS gallery FROM products "
                                           "WHERE active=1 ORDER BY id DESC").fetchall()
             except sqlite3.Error:
                 return self.reply(503, b"{}", "application/json")
             if m:
-                result = safe_photo(row["photo"]) if row and row["photo"] else None
+                photos = [row["photo"], *json.loads(row["gallery"] or "[]")] if row else []
+                index = int(m[2] or 0)
+                result = safe_photo(photos[index]) if index < len(photos) and photos[index] else None
                 return self.reply(200, *result, cache="public, max-age=300") if result else self.reply(404, b"", "text/plain")
             payload = {"categories": CATEGORIES, "bot": username, "channel": channel,
                        "demo": not bool(username), "trial": bool(trial),
                        "products": [{"id": str(p["id"]), "title": p["title"], "price": p["price"],
                                      "sizes": json.loads(p["sizes"]), "colors": json.loads(p["colors"]),
+                                     "gallery": [f"/photo/{p['id']}/{n+1}" for n,_ in enumerate(json.loads(p["gallery"] or "[]"))] if api else [],
                                      "category": p["category"], "photo": f"/photo/{p['id']}" if p["photo"] and api else None}
                                     for p in rows]}
             return self.reply(200, json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")

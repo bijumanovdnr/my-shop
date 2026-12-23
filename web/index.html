@@ -2,7 +2,7 @@
 <html lang="uz">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#131415">
 <title>DON WEAR · Onlayn katalog</title>
 <link rel="stylesheet" href="/style.css">
@@ -10,33 +10,33 @@
 <script defer src="/app.js"></script>
 </head>
 <body>
-<header class="top"><div class="wrap bar">
+<div id="viewport"><header class="top"><div class="wrap bar">
   <a class="brand" href="#"><span class="seal">DW</span><span>DON WEAR<small>ONLAYN DO‘KON</small></span></a>
   <button id="sound" class="quiet" aria-pressed="true">Ovoz</button>
 
 </div></header>
 <main class="wrap">
   <section class="hero" aria-labelledby="hero-title">
-    <div class="hero-copy"><p class="eyebrow">DON WEAR · BUYURTMA ASOSIDA</p>
-    <h1 id="hero-title">Uslubingni<br>o‘zing tanla.</h1>
-    <p>Model, o‘lcham va rangni tanlang. Buyurtmani Telegram’da tasdiqlang.</p>
-    <a class="primary" href="#catalog">Katalogni ko‘rish <span aria-hidden="true">↘</span></a></div>
-    <div class="hero-art" aria-hidden="true"><span>DW</span><small>DON WEAR / EST.</small></div>
+    <div class="hero-copy"><p class="eyebrow">DON WEAR  /  01</p>
+    <h1 id="hero-title">O‘z uslubingni<br><em>yarat.</em></h1>
+
+    <a class="primary" href="#catalog">Katalogni ko‘rish <span aria-hidden="true"><svg width="13" height="13" viewBox="0 0 16 16"><path d="M2 2L14 14M4 14H14V4" fill="none" stroke="currentColor" stroke-width="2"/></svg></span></a></div>
+
   </section>
   <p id="demo-note" class="notice" hidden>Katalog namunalari · Buyurtma berish yopiq.</p>
   <section id="catalog" class="collection">
-    <div class="section-title"><div><p class="eyebrow">01 / KOLLEKSIYA</p><h2>Katalog</h2></div>
-    <button class="quiet" id="size-open">O‘lcham bo‘yicha yordam</button></div>
+    <div class="section-title"><div><p class="eyebrow">KOLLEKSIYA</p><h2>Katalog</h2></div>
+    <button class="quiet" id="size-open">O‘lchamlar</button></div>
     <form id="search-form" role="search"><label class="sr" for="search">Model, rang yoki o‘lchamni qidiring</label>
       <input type="search" id="search" placeholder="Model, rang yoki o‘lchamni qidiring…" maxlength="80" autocomplete="off">
     </form>
     <div id="filters" class="filters" aria-label="Kategoriyalar"></div>
     <p id="catalog-state" role="status">Katalog yuklanmoqda…</p>
     <button id="load-again" class="quiet" hidden>Qayta yuklash</button>
-    <div id="grid" class="grid"></div>
+    <div id="skeleton" class="grid"><i></i><i></i></div><div id="grid" class="grid"></div>
   </section>
 </main>
-<footer class="wrap footer"><strong>DON WEAR</strong><p>Buyurtma asosida. Mavjudlik, yetkazish va to‘lovni do‘kon tasdiqlaydi.</p><a id="channel" hidden>Telegram kanali ↗</a></footer>
+<footer class="wrap footer"><strong>DON WEAR</strong><p>Buyurtma asosida. Mavjudlik, yetkazish va to‘lovni do‘kon tasdiqlaydi.</p><a id="channel" hidden>Telegram kanali ↗</a></footer></div>
 <dialog id="fav-dialog"><div class="dialog-head"><h2>Sevimlilar</h2><button class="quiet close" aria-label="Yopish">×</button></div><div id="favorites"></div></dialog>
 <dialog id="cart-dialog"><div class="dialog-head"><h2>Savat</h2><button class="quiet close" aria-label="Yopish">×</button></div>
   <div id="cart"></div><p id="price-total"></p><p id="checkout-note" class="muted">Buyurtma faqat Telegram’da tasdiqlagandan keyin yuboriladi.</p>
@@ -44,13 +44,14 @@
 <dialog id="size-dialog"><div class="dialog-head"><h2>O‘lcham qo‘llanmasi</h2><button class="quiet close" aria-label="Yopish">×</button></div>
   <p>O‘zingizga yaxshi o‘tiradigan kiyimning ko‘krak kengligi, uzunligi va yengini o‘lchang. Shim uchun bel va ichki oyoq uzunligini o‘lchang. Modelga qarab o‘lchamlar farq qiladi; buyurtmani tasdiqlashdan oldin do‘kondan aniq o‘lcham jadvalini so‘rang.</p></dialog>
 <dialog id="product-dialog"><div class="dialog-head"><h2 id="product-title"></h2><button class="quiet close" aria-label="Yopish">×</button></div>
-  <p id="product-price"></p><div class="choices"><label>O‘lcham<select id="size"></select></label><label>Rang<select id="color"></select></label></div>
-  <button id="add" class="primary" type="button">Savatga qo‘shish</button></dialog>
+  <div id="gallery"></div><div id="pages"></div><p id="product-price"></p><div class="choices"><label>O‘lcham<select id="size"></select></label><label>Rang<select id="color"></select></label></div>
+  <div id="swatches"></div><button id="share" class="quiet">Ulashish ↗</button> <button id="add" class="primary" type="button">Savatga qo‘shish</button></dialog>
 <p id="toast" role="status" hidden></p>
 <nav id="orbit" aria-label="Do‘kon bo‘limlari"><button id="search-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6"/></svg>Qidiruv</button>
 <button id="catalog-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Katalog</button>
 <button id="fav-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21C-10 6 6 -2 12 6C18 -2 34 6 12 21Z"/></svg>Sevimlilar<b id="fav-count">0</b></button>
 <button id="cart-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16l1 14H3zM8 10V6a4 4 0 0 1 8 0v4"/></svg>Savat<b id="cart-count">0</b></button>
 </nav>
+<button id="cart-short">Savat</button>
 </body>
 </html>
