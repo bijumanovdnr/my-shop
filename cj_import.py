@@ -1,0 +1,210 @@
+"""CJ supplier read-only integration. No supplier orders, payments, or automatic public posts."""
+import json
+import logging
+import os
+import re
+import time
+import urllib.request
+import urllib.parse
+from decimal import Decimal, InvalidOperation, ROUND_CEILING
+
+LOG = logging.getLogger("donwear")
+BASE = "https://developers.cjdropshipping.com/api2.0/v1/"
+PID = re.compile(r"[A-Za-z0-9-]{1,80}")
+CATEGORIES = {"ustki", "pastki", "oyoq", "look", "boshqa"}
+
+class CJError(Exception):
+    pass
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+def number(value):
+    try:
+        n = Decimal(str(value))
+        if not n.is_finite() or n < 0 or n > 100000000:
+            raise ValueError()
+        return n
+    except (InvalidOperation, ValueError, TypeError):
+        raise CJError("Narx yoki og‘irlik ma’lumoti yaroqsiz.") from None
+
+def price_usz(cost, grams, domestic, cargo, exchange, margin):
+    cost, grams, domestic, cargo, exchange, margin = map(number, (cost, grams, domestic, cargo, exchange, margin))
+    if not cost or not grams or not cargo or not exchange or margin > 500:
+        raise CJError("Tarif, kurs, og‘irlik va tannarxni tekshiring.")
+    total = (cost + domestic + grams / 1000 * cargo) * exchange * (1 + margin / 100)
+    result = int((total / 1000).to_integral_value(rounding=ROUND_CEILING) * 1000)
+    if not 0 < result <= 999999999:
+        raise CJError("Hisoblangan narx chegaradan tashqarida.")
+    return result
+
+def text(value, limit=100):
+    return " ".join(str(value or "").split())[:limit]
+
+def valid_photo(url):
+    try:
+        p = urllib.parse.urlsplit(url)
+        # Only CJ's image hosts and documented public OSS image host families.
+        return p.scheme == "https" and not p.username and not p.password and p.port in (None,443) and (
+            p.hostname in ("cf.cjdropshipping.com","cdn.cjdropshipping.com","cc-west-usa.oss-us-west-1.aliyuncs.com")
+            or (p.hostname or "").endswith(".cjdropshipping.com"))
+    except (ValueError, TypeError):
+        return False
+
+class Client:
+    def __init__(self, key=None):
+        self.key = key if key is not None else os.environ.get("CJ_API_KEY", "")
+        self.token = None
+        self.last = 0
+        self.opener = urllib.request.build_opener(NoRedirect())
+
+    def request(self, route, params=None, body=None, auth=True):
+        if not self.key:
+            raise CJError("CJ API kaliti sozlanmagan.")
+        if auth and not self.token:
+            self.authenticate()
+        delay = 1.1 - (time.monotonic() - self.last)
+        if delay > 0:
+            time.sleep(delay)
+        headers = {"Content-Type": "application/json", "Accept":"application/json"}
+        if auth:
+            headers["CJ-Access-Token"] = self.token
+        url = BASE + route + ("?" + urllib.parse.urlencode(params) if params else "")
+        req = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None, headers=headers)
+        self.last = time.monotonic()
+        try:
+            with self.opener.open(req, timeout=12) as response:
+                obj = json.loads(response.read(4_000_001))
+        except Exception:
+            raise CJError("CJ serveriga ulanishda xatolik.") from None
+        if not isinstance(obj,dict) or obj.get("code") != 200 or obj.get("result") is not True:
+            code = obj.get("code") if isinstance(obj,dict) else None
+            raise CJError("CJ so‘rovi rad etildi (kod " + (str(code) if isinstance(code,int) else "?") + ").")
+        return obj.get("data")
+
+    def authenticate(self):
+        data = self.request("authentication/getAccessToken", body={"apiKey":self.key}, auth=False)
+        if not isinstance(data,dict) or not isinstance(data.get("accessToken"),str) or not data["accessToken"]:
+            raise CJError("CJ access token olinmadi.")
+        self.token = data["accessToken"]
+
+    def search(self, query):
+        response = self.request("product/listV2", {"keyWord":query,"page":1,"size":5,"countryCode":"CN"})
+        if not isinstance(response,dict) or not isinstance(response.get("content"),list):
+            raise CJError("CJ katalog javobi tushunarsiz.")
+        return [p for group in response["content"] if isinstance(group,dict)
+                for p in group.get("productList",[]) if isinstance(p,dict) and PID.fullmatch(str(p.get("id","")))][:5]
+
+    def detail(self,pid):
+        if not PID.fullmatch(pid):
+            raise CJError("CJ mahsulot ID noto‘g‘ri.")
+        data = self.request("product/query", {"pid":pid,"countryCode":"CN"})
+        if not isinstance(data,dict) or str(data.get("pid")) != pid:
+            raise CJError("Mahsulot topilmadi.")
+        result = {"pid":pid,"title":text(data.get("productNameEn"),160),"sku":text(data.get("productSku"),100),"variants":[]}
+        for v in data.get("variants") or []:
+            if not isinstance(v,dict) or not PID.fullmatch(str(v.get("vid",""))):
+                continue
+            try:
+                cost=number(v.get("variantSellPrice"))
+                grams=number(v.get("packingWeight") or v.get("variantWeight") or data.get("packingWeight"))
+                if not cost or not grams: continue
+            except CJError: continue
+            photo=v.get("variantImage") or data.get("bigImage") or ""
+            result["variants"].append({"vid":str(v["vid"]),"option":text(v.get("variantKey") or v.get("variantNameEn"),100),
+                "usd":str(cost),"grams":str(grams),"photo":photo if valid_photo(photo) else ""})
+        if not result["title"] or not result["variants"]:
+            raise CJError("Xitoydagi variant narxi yoki vazni yetishmaydi.")
+        return result
+
+def save_draft(shop,data):
+    shop.set_setting("cj:draft:"+data["pid"],json.dumps(data,ensure_ascii=False))
+    shop.set_setting("cj:last",data["pid"])
+
+def run_probe(shop,client=None):
+    """Test real auth/search/detail and persist one private draft; no public side effects."""
+    client=client or Client()
+    items=client.search("hoodie")
+    if not items: raise CJError("CJ kiyim qidiruvida natija yo‘q.")
+    for item in items[:3]:
+        try:
+            data=client.detail(str(item["id"]))
+            save_draft(shop,data)
+            LOG.info("CJ probe OK: real product imported privately; variants=%s",len(data["variants"]))
+            return data
+        except CJError:
+            continue
+    raise CJError("Mahsulot varianti sinovdan o‘tmadi.")
+
+def startup_probe(db_url):
+    if not os.environ.get("CJ_API_KEY") or not db_url: return
+    from storage import Postgres
+    db=Postgres(db_url)
+    class Store:
+        def set_setting(self,k,v):
+            with db:
+                db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(k,str(v)))
+    try:
+        run_probe(Store())
+    except Exception as exc:
+        LOG.warning("CJ probe failed: %s", str(exc) if isinstance(exc,CJError) else type(exc).__name__)
+    finally: db.close()
+
+def draft_message(data):
+    rows=[f'{v["vid"]} · {v["option"]} · ${v["usd"]} · {v["grams"]} g' for v in data["variants"][:12]]
+    return ("CJ xomaki mahsulot (mijozga ko‘rinmaydi)\n"+data["title"]+"\nPID: "+data["pid"]+"\n"+"\n".join(rows)
+            +"\n\nE’lon qilishdan oldin Tujjor tarifi va ombor qabulini tasdiqlang. /cjpublish")
+
+def admin_command(shop, cmd, arg, source):
+    client=getattr(shop,"_cj",None)
+    if client is None: client=shop._cj=Client()
+    try:
+        if cmd=="/cjtest":
+            return shop.send(shop.admin,draft_message(run_probe(shop,client)))
+        if cmd=="/cjsearch":
+            if not arg or len(arg)>100: return shop.send(shop.admin,"/cjsearch hoodie")
+            items=client.search(arg)
+            return shop.send(shop.admin, "\n".join(f'{p["id"]} · {text(p.get("nameEn"),85)} · ${text(p.get("sellPrice"),40)}' for p in items)
+                             +"\n\n/cjimport CJ_ID" if items else "Mahsulot topilmadi.")
+        if cmd=="/cjimport":
+            if not PID.fullmatch(arg): return shop.send(shop.admin,"/cjimport CJ_ID")
+            data=client.detail(arg)
+            save_draft(shop,data)
+            return shop.send(shop.admin,draft_message(data))
+        if cmd=="/cjpublish":
+            parts=[x.strip() for x in arg.split("|")]
+            if len(parts)!=10:
+                return shop.send(shop.admin,"/cjpublish PID | VID | O‘zbekcha nom | toifa | o‘lcham | rang | USD kursi | Tujjor $/kg | Xitoy ichki $ | foyda %\nFaqat tasdiqlangan tariflar bilan.")
+            pid,vid,title,category,size,color,fx,cargo,domestic,margin=parts
+            if not PID.fullmatch(pid) or not PID.fullmatch(vid) or not 1<=len(title)<=85 or category not in CATEGORIES or not 1<=len(size)<=30 or not 1<=len(color)<=30:
+                raise CJError("ID, nom, toifa, o‘lcham va rangni tekshiring.")
+            key="cj:published:"+vid
+            if shop.setting(key): return shop.send(shop.admin,"Bu CJ varianti avval e’lon qilingan.")
+            data=client.detail(pid)
+            variant=next((v for v in data["variants"] if v["vid"]==vid),None)
+            if not variant: raise CJError("Xitoy omboridagi variant topilmadi.")
+            price=price_usz(variant["usd"],variant["grams"],domestic,cargo,fx,margin)
+            photo=None
+            if variant["photo"]:
+                response=shop.api.call("sendPhoto",chat_id=shop.admin,photo=variant["photo"],caption="CJ rasmi · "+title)
+                photos=response.get("photo") or []
+                if photos: photo=photos[-1].get("file_id")
+            if not photo: raise CJError("Rasm Telegram orqali olinmadi. Mahsulot e’lon qilinmadi.")
+            # Use explicit ID on hosted instance, just like /add. No duplicate source IDs.
+            product_id=source if shop.relay else None
+            post="queued" if shop.setting("autopost")=="on" and shop.sync else "off"
+            with shop.db:
+                if shop.setting(key): return shop.send(shop.admin,"Bu variant avval e’lon qilingan.")
+                if product_id is None:
+                    cur=shop.db.execute("INSERT INTO products(title,price,sizes,colors,photo,category,post) VALUES(?,?,?,?,?,?,?) RETURNING id",
+                        (title,price,json.dumps([size]),json.dumps([color]),photo,category,post))
+                else:
+                    cur=shop.db.execute("INSERT INTO products(id,title,price,sizes,colors,photo,category,post,source) VALUES(?,?,?,?,?,?,?,?,?) RETURNING id",
+                        (product_id,title,price,json.dumps([size]),json.dumps([color]),photo,category,post,source))
+                ident=cur.fetchone()["id"]
+                shop.db.execute("INSERT INTO settings VALUES(?,?)",(key,str(ident)))
+                shop.db.execute("INSERT INTO settings VALUES(?,?)",("cj:product:"+str(ident),json.dumps({"pid":pid,"vid":vid,"supplier":variant,"exchange":fx,"cargo":cargo,"domestic":domestic,"margin":margin})))
+            return shop.send(shop.admin,f"Mahsulot #{ident} katalogga qo‘shildi: {shop.money(price)}. Kanal: "+("navbatda" if post=="queued" else "o‘chiq")+".")
+    except CJError as exc:
+        return shop.send(shop.admin,str(exc))
