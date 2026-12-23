@@ -53,6 +53,15 @@ if __name__ == "__main__":
     if os.environ.get("PORT") and os.environ.get("BOT_TOKEN"):
         if not os.environ.get("DONWEAR_DATABASE_URL", "").strip():
             raise SystemExit("DONWEAR_DATABASE_URL required. Refusing to start with an empty local store.")
+        # The existing Render service has a test-only build command.
+        # Skip this bootstrap when dependencies were installed at build time.
+        import importlib.util
+        if importlib.util.find_spec("psycopg") is None:
+            import subprocess
+            subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
+                            "--only-binary=:all:", "-r", str(Path(__file__).with_name("requirements.txt"))],
+                           check=True, env={k:v for k,v in os.environ.items()
+                                            if k in ("PATH","HOME","VIRTUAL_ENV","LANG","LD_LIBRARY_PATH")})
         from main import main as bot_main
         sys.argv[:] = [sys.argv[0]]
         bot_main()
