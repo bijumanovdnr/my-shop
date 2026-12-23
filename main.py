@@ -45,6 +45,7 @@ ADMIN_COMMANDS = [
     ("posts", "Kanal postlari holatini ko‘rish"),
     ("retry", "Tasdiqlanmagan postni qayta urinish"),
     ("markposted", "Postni chiqdi deb belgilash"),
+    ("cjauto", "CJ avtomatik import va tariflar"),
     ("cjtest", "CJ API va maxfiy import sinovi"),
     ("cjsearch", "CJ mahsulot qidirish"),
     ("cjimport", "CJ mahsulotni xomaki yuklash"),
@@ -394,7 +395,7 @@ class Shop:
         return chat["id"]
 
     def admin_command(self, cmd, arg, msg, source):
-        if cmd in ("/cjtest", "/cjsearch", "/cjimport", "/cjpublish"):
+        if cmd in ("/cjauto", "/cjtest", "/cjsearch", "/cjimport", "/cjpublish"):
             return cj_import.admin_command(self, cmd, arg, source)
         if cmd == "/reply":
             target, _, body = arg.partition(" ")
@@ -427,7 +428,7 @@ class Shop:
                 return self.button(label,f"manage:{n}")
             return self.send(self.admin,"DON WEAR · Boshqaruv\nKanalga avtomatik post " +
                 ("yoqilgan" if self.setting("autopost") == "on" else "o‘chirilgan") +
-                "\nKanalda mahsulot postini #donwear bilan boshlang.\nCJ: /cjtest · /cjsearch · /cjimport · /cjpublish",
+                "\nKanalda mahsulot postini #donwear bilan boshlang.\nCJ: /cjauto · /cjtest · /cjsearch · /cjimport · /cjpublish",
                 reply_markup=self.keys((key("＋ Mahsulot qo‘shish",1),),
                 (key("📦 Buyurtmalar",2),key("🚚 Holat",6)),
                 (key("🛍 Mahsulotlar",3),key("📷 Rasm qo‘shish",5)),
