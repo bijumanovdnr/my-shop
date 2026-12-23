@@ -57,7 +57,7 @@ def show(shop, uid, ref, nonce):
     now = int(time.time())
     with shop.db:
         shop.db.execute("DELETE FROM web_drafts WHERE created<?", (now - 1800,))
-        shop.db.execute("INSERT OR REPLACE INTO web_drafts VALUES(?,?,?,?)",
+        shop.db.execute("INSERT INTO web_drafts VALUES(?,?,?,?) ON CONFLICT(uid) DO UPDATE SET nonce=excluded.nonce,items=excluded.items,created=excluded.created",
                         (uid, nonce, json.dumps({"choices": choices, "items": items}), now))
     total = sum(i["price"] * i["quantity"] for i in items)
     labels = [f"{i['title']} · {i['size']}/{i['color']} × {i['quantity']} · "
@@ -100,9 +100,9 @@ def confirm(shop, uid, nonce, cancel=False):
         for pos, i in enumerate(items, 1):
             # v2 single-order nonces are positive Telegram update IDs.
             cur = shop.db.execute("INSERT INTO orders(id,uid,product,title,price,size,color,nonce,quantity)"
-                 " VALUES(?,?,?,?,?,?,?,?,?)", (nonce*10+pos if shop.relay else None,uid, i["id"], i["title"], i["price"],
+                 " VALUES(?,?,?,?,?,?,?,?,?) RETURNING id", (nonce*10+pos if shop.relay else None,uid, i["id"], i["title"], i["price"],
                  i["size"], i["color"], -(nonce * 10 + pos), i["quantity"]))
-            received.append(f"#{cur.lastrowid}")
+            received.append(f"#{cur.fetchone()['id']}")
         ids = ", ".join(received)
         shop.db.execute("INSERT INTO web_receipts VALUES(?,?,?)", (uid, nonce, ids))
         shop.db.execute("DELETE FROM web_drafts WHERE uid=? AND nonce=?", (uid, nonce))

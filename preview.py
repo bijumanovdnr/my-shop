@@ -1,4 +1,4 @@
-"""Local preview; on Render, orders are relayed to the owner with temporary local history."""
+"""Local preview; on Render, hosted orders require PostgreSQL."""
 import json
 import os
 import sqlite3
@@ -51,13 +51,10 @@ def main():
 
 if __name__ == "__main__":
     if os.environ.get("PORT") and os.environ.get("BOT_TOKEN"):
-        # Free Render has no durable disk; never use an existing production DB here.
-        with tempfile.TemporaryDirectory(prefix="donwear-trial-") as folder:
-            os.environ["DB_PATH"] = str(Path(folder) / "trial.sqlite3")
-            os.environ["DONWEAR_TRIAL"] = "1"
-            os.environ["DONWEAR_RELAY"] = "1"
-            sys.argv[:] = [sys.argv[0]]
-            from main import main as bot_main
-            bot_main()
+        if not os.environ.get("DONWEAR_DATABASE_URL", "").strip():
+            raise SystemExit("DONWEAR_DATABASE_URL required. Refusing to start with an empty local store.")
+        from main import main as bot_main
+        sys.argv[:] = [sys.argv[0]]
+        bot_main()
     else:
         main()

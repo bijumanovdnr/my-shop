@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import urllib.request
 from collections import OrderedDict
-from contextlib import closing
+from storage import catalog_reader
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -24,7 +24,7 @@ CSP = ("default-src 'self'; script-src 'self' https://telegram.org; "
 LOG = logging.getLogger("donwear")
 
 
-def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, api=None, trial=False):
+def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, api=None, trial=False, database_url=None):
     assets = {route: ((WEB / name).read_bytes(), mime) for route, (name, mime) in ASSETS.items()}
     db_uri = Path(path).resolve().as_uri() + "?mode=ro"
     photo_cache, lock = OrderedDict(), threading.Lock()
@@ -95,9 +95,11 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
             route = urlsplit(self.path).path
             if route in assets:
                 return self.reply(200, *assets[route])
+            if route == "/healthz" and database_url:
+                return self.reply(200, b"ok", "text/plain")
             if route == "/healthz":
                 try:
-                    with closing(sqlite3.connect(db_uri, uri=True, timeout=3)) as db:
+                    with catalog_reader(db_uri, database_url) as db:
                         db.execute("SELECT id FROM products LIMIT 1").fetchall()
                 except sqlite3.Error:
                     return self.reply(503, b"not ready", "text/plain")
@@ -106,8 +108,7 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
             if route != "/api/catalog" and not m:
                 return self.reply(404, b"Not found", "text/plain")
             try:
-                with closing(sqlite3.connect(db_uri, uri=True, timeout=3)) as db:
-                    db.row_factory = sqlite3.Row
+                with catalog_reader(db_uri, database_url) as db:
                     if m:
                         row = db.execute("SELECT photo FROM products WHERE id=? AND active=1",
                                          (int(m[1]),)).fetchone()

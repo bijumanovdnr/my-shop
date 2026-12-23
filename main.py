@@ -1,4 +1,4 @@
-"""DonWear: single-instance Telegram long poller with a private SQLite store."""
+"""DonWear: single-instance Telegram long poller with PostgreSQL or local SQLite."""
 import json
 import logging
 import os
@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import threading
 import web_orders
+from storage import Postgres
 from catalog_web import make_http, CATEGORIES
 from urllib.parse import urlsplit
 import time
@@ -116,6 +117,10 @@ class Shop:
         self.trial = trial
         self.relay = False
         self.sync = False
+        self.persistent = isinstance(db, Postgres)
+        if self.persistent:
+            db.initialize()
+            return
         db.row_factory = sqlite3.Row
         db.executescript("""
         PRAGMA foreign_keys=ON;
@@ -296,7 +301,7 @@ class Shop:
             if action == "view":
                 return self.card(uid, p)
             with self.db:
-                self.db.execute("INSERT OR REPLACE INTO drafts VALUES(?,?,'size',NULL,NULL,?)",
+                self.db.execute("INSERT INTO drafts VALUES(?,?,'size',NULL,NULL,?) ON CONFLICT(uid) DO UPDATE SET product=excluded.product,step='size',size=NULL,color=NULL,nonce=excluded.nonce",
                                 (uid, num, update["update_id"]))
             draft = self.db.execute("SELECT * FROM drafts WHERE uid=?", (uid,)).fetchone()
             return self.show_choices(uid, draft, p)
@@ -333,9 +338,9 @@ class Shop:
                 return
             with self.db:
                 cur = self.db.execute("INSERT INTO orders(id,uid,product,title,price,size,color,nonce)"
-                    " VALUES(?,?,?,?,?,?,?,?)", (ref, uid, p["id"], p["title"], p["price"],
+                    " VALUES(?,?,?,?,?,?,?,?) RETURNING id", (ref, uid, p["id"], p["title"], p["price"],
                     draft["size"], draft["color"], num))
-                oid = cur.lastrowid
+                oid = cur.fetchone()["id"]
                 self.db.execute("DELETE FROM drafts WHERE uid=?", (uid,))
             if not self.relay:
                 self.best_effort(self.admin, (f"🛍 Yangi buyurtma #{oid}\n{p['title']} · {self.money(p['price'])}\n"
@@ -353,11 +358,11 @@ class Shop:
 
     def setting(self, key, default=""):
         row = self.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
-        return row[0] if row else default
+        return row["value"] if row else default
 
     def set_setting(self, key, value):
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, str(value)))
+            self.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
 
     def validate_channel(self):
         me = self.api.call("getMe")
@@ -455,10 +460,10 @@ class Shop:
                 return self.best_effort(self.admin, f"✅ Kanal posti #{mid} katalogda yangilandi. /shop")
             queued = self.setting("autopost") == "on"
             with self.db:
-                self.db.execute("INSERT OR IGNORE INTO products(id,title,price,sizes,colors,photo,post,source,category)"
-                    " VALUES(?,?,?,?,?,?,?,?,?)", (source if self.relay else None, parts[0], int(parts[1]), json.dumps(options[0]),
+                self.db.execute("INSERT INTO products(id,title,price,sizes,colors,photo,post,source,category)"
+                    " VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source) DO NOTHING", (source if self.relay else None, parts[0], int(parts[1]), json.dumps(options[0]),
                     json.dumps(options[1]), photo, "queued" if queued else "off", source, category))
-                pid = self.db.execute("SELECT id FROM products WHERE source=?", (source,)).fetchone()[0]
+                pid = self.db.execute("SELECT id FROM products WHERE source=?", (source,)).fetchone()["id"]
             return self.send(self.admin, f"✅ Mahsulot #{pid} muvaffaqiyatli qo‘shildi!\n\n"
                 f"🛍 {parts[0]}\n💰 {self.money(int(parts[1]))}\n"
                 "Katalog va saytda ko‘rishingiz mumkin. /shop"
@@ -519,7 +524,7 @@ class Shop:
 
     def receipt(self, uid, text, oid):
         text += f"\n\n📍 /delivery {oid} telefon, manzil va izoh\nYangi buyurtmani bekor qilish uchun /cancel {oid}"
-        if self.relay:
+        if self.relay and not self.persistent:
             text += "\nTarix vaqtincha saqlanadi. Ushbu xabarni saqlab qo‘ying."
         try:
             return self.send(uid, text, message_effect_id="5159385139981059251", reply_markup=self.main_menu(uid))
@@ -614,7 +619,7 @@ class Shop:
 
     def publish_one(self, now=None):
         now = int(time.time()) if now is None else now
-        if (self.trial and not self.sync) or self.setting("autopost") != "on":
+        if (self.relay and not self.sync) or (self.trial and not self.sync) or self.setting("autopost") != "on":
             return
         row = self.db.execute("SELECT * FROM products WHERE active=1 AND post='queued' AND post_at<=? "
                               "ORDER BY id LIMIT 1", (now,)).fetchone()
@@ -665,9 +670,9 @@ def main():
     api = Telegram(token)
     try:
         me = api.call("getMe")
-        if trial and me.get("username", "").lower() != "donwear_shop_bot":
+        if (trial or os.environ.get("DONWEAR_DATABASE_URL")) and me.get("username", "").lower() != "donwear_shop_bot":
             raise SystemExit("Configured token is not for @donwear_shop_bot. No messages sent.")
-        if trial and api.call("getWebhookInfo").get("url"):
+        if (trial or os.environ.get("DONWEAR_DATABASE_URL")) and api.call("getWebhookInfo").get("url"):
             raise SystemExit("Existing webhook is active. Stop the old integration before testing.")
         if check:
             chat = api.call("getChat", chat_id=channel)
@@ -687,7 +692,16 @@ def main():
         shutting_down = True
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    db = sqlite3.connect(path)
+    url = os.environ.get("DONWEAR_DATABASE_URL")
+    if url:
+        from psycopg.conninfo import conninfo_to_dict
+        try:
+            options = conninfo_to_dict(url)
+            if options.get("sslmode") not in ("require", "verify-ca", "verify-full"):
+                raise ValueError()
+        except Exception:
+            raise SystemExit("Check the PostgreSQL URL and TLS mode.") from None
+    db = Postgres(url) if url else sqlite3.connect(path)
     server = None
     try:
         public_url = os.environ.get("WEB_PUBLIC_URL", "").strip()
@@ -697,32 +711,42 @@ def main():
                 or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
                 raise SystemExit("WEB_PUBLIC_URL must be a bare public HTTPS site origin.")
         shop = Shop(db, api, int(admin), channel, me["username"], public_url, trial=trial)
+        if url:
+            LOG.info("PostgreSQL ready. Products=%s Orders=%s",
+                     db.execute("SELECT count(*) AS n FROM products").fetchone()["n"],
+                     db.execute("SELECT count(*) AS n FROM orders").fetchone()["n"])
         server = None
         port = os.environ.get("PORT") or os.environ.get("DONWEAR_WEB_PORT")
         if port:
             host = "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1"
             public_channel = channel if channel.startswith("@") else None
-            server = make_http(path, host, int(port), me["username"], public_channel, api, trial=trial)
+            server = make_http(path, host, int(port), me["username"], public_channel, api, trial=trial, database_url=url)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             LOG.info("Storefront listening on %s:%s.", host, port)
-        shop.relay = trial and os.environ.get("DONWEAR_RELAY") == "1"
+        shop.relay = bool(url) or trial and os.environ.get("DONWEAR_RELAY") == "1"
         if shop.relay:
             try:
                 cid = shop.validate_channel()
             except TelegramError:
                 cid = None
-            if cid:
+            if cid and shop.setting("channel_id",str(cid)) == str(cid):
                 shop.sync = True
                 shop.set_setting("channel_id", cid)
-                shop.set_setting("autopost","on")
-            LOG.info("Channel sync: %s", "ready" if cid else "permission unavailable")
+                if not shop.setting("autopost"):
+                    shop.set_setting("autopost","on")
+            LOG.info("Channel sync: %s", "ready" if shop.sync else "permission unavailable")
         configure_bot(api, int(admin), trial=trial)
         offset = int(shop.setting("offset", "0"))
         LOG.info("DonWear started. Press Ctrl+C to stop.")
+        pending = True
         poll_conflicts = 0
         while not shutting_down:
             try:
-                shop.publish_one()
+                if not url or pending:
+                    shop.publish_one()
+                    if url:
+                        pending = shop.sync and db.execute("SELECT 1 FROM products WHERE post='queued' AND active=1 LIMIT 1").fetchone()
+                        db.close()
                 updates = api.call("getUpdates", offset=offset, timeout=20,
                                    allowed_updates=["message", "callback_query", "channel_post", "edited_channel_post"])
                 poll_conflicts = 0
@@ -746,6 +770,7 @@ def main():
                     LOG.warning("A response failed (code %s).", exc.code)
                 offset = update["update_id"] + 1
                 shop.set_setting("offset", offset)
+                pending = True
     finally:
         if server:
             server.shutdown()
