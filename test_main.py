@@ -196,5 +196,56 @@ class ShopTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM orders").fetchone()[0], 0)
 
 
+
+class RelayTest(unittest.TestCase):
+    setUp, tearDown = ShopTest.setUp, ShopTest.tearDown
+    msg, click, add = ShopTest.msg, ShopTest.click, ShopTest.add
+
+    def enable(self):
+        self.app.trial = self.app.relay = True
+        self.msg(1, "/autopost on")
+
+    def test_channel(self):
+        self.enable()
+        post = dict(chat={"id":-5},message_id=34,caption="#donwear\nShim\n50000\nL\nOq\npastki")
+        self.app.handle(dict(channel_post=post,update_id=12))
+        self.assertIsNone(self.app.product(12))
+        post["chat"]["id"]=-1004444
+        self.app.handle(dict(channel_post=post,update_id=12))
+        post["caption"]=post["caption"].replace("50000","60000")
+        self.app.handle(dict(edited_channel_post=post,update_id=13))
+        self.assertEqual(self.app.product(12)["price"],60000)
+        self.assertIsNone(self.app.product(13))
+        self.app.publish_one()
+        self.assertFalse(ShopTest.channel_posts(self))
+        self.add()
+        self.app.publish_one()
+        self.assertEqual(len(ShopTest.channel_posts(self)),1)
+        self.msg(1,"/price 2 45000")
+        self.assertEqual(self.app.product(2)["price"],45000)
+        self.assertTrue(any(m=="editMessageText" for m,_ in self.api.actions))
+
+    def test_order_relay(self):
+        self.enable()
+        self.add()
+        pid=self.sequence
+        self.msg(8,f"/start w1_{pid}-0-0-1")
+        nonce=self.sequence
+        real=self.api.call
+        def fail(method,**params):
+            if params.get("chat_id")==1:
+                raise TelegramError(403)
+            return real(method,**params)
+        self.api.call=fail
+        self.click(8,f"webok:{nonce}")
+        self.assertIsNone(self.db.execute("SELECT * FROM orders").fetchone())
+        self.api.call=real
+        self.click(8,f"webok:{nonce}")
+        oid=nonce*10+1
+        self.msg(5,f"/cancel {oid}")
+        self.assertEqual(self.db.execute("SELECT status FROM orders").fetchone()[0],"yangi")
+        self.msg(8,f"/cancel {oid}")
+        self.assertEqual(self.db.execute("SELECT status FROM orders").fetchone()[0],"bekor")
+
 if __name__ == "__main__":
     unittest.main()

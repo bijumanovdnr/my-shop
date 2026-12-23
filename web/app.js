@@ -73,9 +73,9 @@ function render() {
   if (!loaded) return;
   const q = by("search").value.trim().toLocaleLowerCase("uz");
   const visible = products.filter(p => (category === "all" || p.category === category) &&
-    [p.title, config.categories?.[p.category] || "", ...p.colors].join(" ").toLocaleLowerCase("uz").includes(q));
+    [p.title, config.categories?.[p.category] || "", ...p.colors, ...p.sizes].join(" ").toLocaleLowerCase("uz").includes(q));
   by("catalog-state").textContent = visible.length ? visible.length + " ta mahsulot" :
-    products.length ? "Bu qidiruvda mahsulot topilmadi." : "Katalog hozircha bo‘sh.";
+    products.length ? "Bu qidiruvda mahsulot topilmadi." : "Yangi liboslar tez orada. Yangiliklarni Telegram kanalimizda kuzating.";
   by("grid").replaceChildren(...visible.map(productView));
 }
 function select(p) {
@@ -90,7 +90,7 @@ function select(p) {
 function favoritesView() {
   const rows = [...favorites].map(find).filter(Boolean);
   const node = by("favorites");
-  if (!rows.length) return node.replaceChildren(make("p", "Hali sevimli mahsulot yo‘q.", "muted"));
+  if (!rows.length) return node.replaceChildren(make("p", "Libosni saqlash uchun rasmdagi ♡ belgisini bosing.", "muted"));
   node.replaceChildren(...rows.map(p => {
     const row = make("div", undefined, "row");
     row.append(make("strong", p.title), button("Tanlash", "quiet", () => select(p)),
@@ -109,7 +109,7 @@ function cartView() {
   const submit = by("checkout");
   const total = rows.reduce((n, {c,p}) => n + c.qty * p.price, 0);
   by("price-total").textContent = rows.length ? "Jami: " + money(total) : "";
-  if (!rows.length) node.replaceChildren(make("p", "Savat hozircha bo‘sh.", "muted"));
+  if (!rows.length) node.replaceChildren(make("p", "Katalogdan libos tanlang, o‘lcham va rangni belgilang.", "muted"));
   else node.replaceChildren(...rows.map(({c,p}) => {
     const row = make("div", undefined, "row"), meta = make("div"), actions = make("div", undefined, "row-actions");
     meta.append(make("strong", p.title), make("p", p.sizes[c.size] + " / " + p.colors[c.color] + " · " + money(p.price)));
@@ -124,11 +124,11 @@ function cartView() {
     row.append(meta, actions); return row;
   }));
   const href = rows.length ? cartLink(rows.map(x => x.c)) : null;
-  by("checkout-note").textContent = config.demo ? "Sinov rejimida haqiqiy buyurtma yuborilmaydi." :
-    config.trial ? "Vaqtinchalik sinov: faqat do‘kon egasi test buyurtmasini yuborishi mumkin." :
+  by("checkout-note").textContent = config.demo ? "Namunalarga buyurtma berib bo‘lmaydi." :
+    config.trial ? "So‘rovni Telegram’da tasdiqlang. Narx va yetkazish muddatini do‘kon bilan kelishasiz." :
     rows.length && !href ? "Savat havolasi juda uzun. Variantlar sonini kamaytiring." :
     "Buyurtma faqat Telegram’da tasdiqlagandan keyin yuboriladi.";
-  submit.hidden = !href;
+  submit.hidden = config.demo || !href;
   if (href) submit.href = href; else submit.removeAttribute("href");
 }
 by("checkout").addEventListener("click", e => {
@@ -145,13 +145,11 @@ by("add").addEventListener("click", () => {
   if (same && same.qty === 5) return toast("Bir variantdan ko‘pi bilan 5 dona.");
   if (!same && cart.length === 4) return toast("Bir savatda ko‘pi bilan 4 ta variant.");
   if (same) same.qty++; else cart.push(line);
-  persist(); by("product-dialog").close(); toast("Savatga qo‘shildi.");
+  persist(); by("product-dialog").close(); turn(3); toast("Savatga qo‘shildi.");
 });
 for (const d of doc.querySelectorAll("dialog")) {
   d.querySelector(".close").addEventListener("click", () => d.close());
 }
-by("fav-open").addEventListener("click", () => { favoritesView(); open("fav-dialog"); });
-by("cart-open").addEventListener("click", () => { cartView(); open("cart-dialog"); });
 by("size-open").addEventListener("click", () => open("size-dialog"));
 by("search").addEventListener("input", render);
 by("search-form").addEventListener("submit", e => e.preventDefault());
@@ -166,8 +164,7 @@ async function load() {
     products = config.products.filter(p => isId(p.id));
     cart = cart.filter(c => { const p = find(c.id); return p && p.sizes[c.size] && p.colors[c.color]; });
     favorites = new Set([...favorites].filter(id => find(id)));
-    by("demo-note").hidden = !(config.demo || config.trial);
-    if (config.trial) by("demo-note").textContent = "Sinov rejimi — buyurtmalar vaqtinchalik, faqat do‘kon egasi test qila oladi.";
+    by("demo-note").hidden = !config.demo;
     if (typeof config.channel === "string" && /^@[A-Za-z0-9_]{5,32}$/.test(config.channel)) {
       by("channel").href = "https://t.me/" + config.channel.slice(1);
       by("channel").hidden = false;
@@ -180,3 +177,87 @@ async function load() {
 }
 persist();
 load();
+
+const dial = by("orbit"), tabs = Array.from(dial.children);
+let current = 1, audio, audible = read("sound", true), startX;
+function soundLabel() {
+  by("sound").textContent = audible ? "♪ Ovoz yoqilgan" : "Ovoz o‘chiq";
+  by("sound").setAttribute("aria-pressed", String(audible));
+}
+soundLabel();
+by("sound").onclick = () => {
+  audible = !audible;
+  store("sound", audible); soundLabel();
+  if (audible) tick();
+};
+function tick(nav = false) {
+  if (!audible) return;
+  try {
+    audio ??= new AudioContext();
+    if (audio.state === "suspended") audio.resume().catch(() => {});
+    const tone = audio.createOscillator(), gain = audio.createGain(), t = audio.currentTime;
+    tone.frequency.setValueAtTime(nav ? 540 : 780, t);
+    tone.frequency.exponentialRampToValueAtTime(nav ? 930 : 460, t + .085);
+    gain.gain.setValueAtTime(0, t);
+    gain.gain.linearRampToValueAtTime(.046, t + .006);
+    gain.gain.exponentialRampToValueAtTime(.0001, t + .12);
+    tone.connect(gain).connect(audio.destination); tone.start(t); tone.stop(t + .13);
+  } catch {}
+}
+doc.addEventListener("click", e => {
+  if (e.target.closest("button:not(#sound), a") && !dial.contains(e.target)) tick();
+}, true);
+function positionTabs() {
+  tabs.forEach((tab, i) => {
+    const d = (i-current+5)%4-1;
+    const last = Number(tab.dataset.angle ?? d);
+    const step = ((d - last) % 4 + 6) % 4 - 2;
+    const angle = last + step;
+    tab.dataset.angle = angle;
+    tab.inert = d === 2;
+    tab.setAttribute("aria-current", String(!d));
+    tab.style.transform = 'rotate('+angle*90+'deg) translateY(-102px) rotate('+(-angle*90)+'deg) scale('+(d ? .8 : 1)+')';
+  });
+}
+function turn(i) {
+  current = (i+4)%4;
+  positionTabs();
+  for (const d of doc.querySelectorAll("dialog[open]")) d.close();
+  if (current < 2) {
+    if (!current) by("search").focus({preventScroll:true});
+    by("catalog").scrollIntoView({block:"start"});
+  } else {
+    if (current === 2) favoritesView(); else cartView();
+    by(current === 2 ? "fav-dialog" : "cart-dialog").show();
+  }
+}
+function rotateTo(i) {
+  tick(true);
+  try { if (tg?.isVersionAtLeast?.("6.1")) tg.HapticFeedback.selectionChanged(); } catch {}
+  turn(i);
+}
+tabs.forEach((tab,i) => tab.onclick = () => rotateTo(i));
+dial.onpointerdown = e => {
+  startX = e.clientX;
+  e.target.closest("button")?.setPointerCapture(e.pointerId);
+};
+dial.onpointercancel = () => { startX = undefined; };
+dial.onpointerup = e => {
+  const dx = e.clientX - startX;
+  startX = undefined;
+  if (Math.abs(dx) > 28) {
+    const block = e => e.stopImmediatePropagation();
+    dial.addEventListener("click", block, {once:true,capture:true});
+    setTimeout(() => dial.removeEventListener("click", block, true), 250);
+    rotateTo(current + (dx < 0 ? 1 : -1));
+  }
+};
+dial.onkeydown = e => {
+  if (["ArrowRight","ArrowLeft"].includes(e.key)) {
+    e.preventDefault(); rotateTo(current + (e.key === "ArrowRight" ? 1 : -1)); tabs[current].focus();
+  }
+};
+for (const d of doc.querySelectorAll("#fav-dialog,#cart-dialog")) d.onclose = () => {
+  if (!by("fav-dialog").open && !by("cart-dialog").open) { current = 1; positionTabs(); }
+};
+positionTabs();

@@ -90,12 +90,17 @@ def confirm(shop, uid, nonce, cancel=False):
         with shop.db:
             shop.db.execute("DELETE FROM web_drafts WHERE uid=? AND nonce=?", (uid, nonce))
         return shop.send(uid, "Mahsulot yoki narx o‘zgardi. Saytni yangilab, savatni yana oching.")
+    if shop.relay:
+        summary = "\n".join(f"#{nonce*10+n} {i['title']} · {i['size']}/{i['color']} × {i['quantity']} · "
+                             f"{shop.money(i['price']*i['quantity'])}" for n,i in enumerate(items,1))
+        if not shop.forward_request(uid, summary):
+            return
     received = []
     with shop.db:
         for pos, i in enumerate(items, 1):
             # v2 single-order nonces are positive Telegram update IDs.
-            cur = shop.db.execute("INSERT INTO orders(uid,product,title,price,size,color,nonce,quantity)"
-                 " VALUES(?,?,?,?,?,?,?,?)", (uid, i["id"], i["title"], i["price"],
+            cur = shop.db.execute("INSERT INTO orders(id,uid,product,title,price,size,color,nonce,quantity)"
+                 " VALUES(?,?,?,?,?,?,?,?,?)", (nonce*10+pos if shop.relay else None,uid, i["id"], i["title"], i["price"],
                  i["size"], i["color"], -(nonce * 10 + pos), i["quantity"]))
             received.append(f"#{cur.lastrowid}")
         ids = ", ".join(received)
@@ -103,14 +108,15 @@ def confirm(shop, uid, nonce, cancel=False):
         shop.db.execute("DELETE FROM web_drafts WHERE uid=? AND nonce=?", (uid, nonce))
     lines = [f"{oid} {i['title']} · {i['size']}/{i['color']} × {i['quantity']}"
              for oid, i in zip(received, items)]
-    shop.best_effort(shop.admin, "🛍 Saytdan yangi buyurtma\n" + "\n".join(lines) + "\n/orders",
+    if not shop.relay:
+        shop.best_effort(shop.admin, "🛍 Saytdan yangi buyurtma\n" + "\n".join(lines) + "\n/orders",
                      reply_markup=shop.keys(({"text": "Mijoz profili", "url": f"tg://user?id={uid}"},)))
     total = sum(i["price"] * i["quantity"] for i in items)
     detail = "\n".join(f"{i['title']} · {i['size']}/{i['color']} × {i['quantity']}" for i in items)
-    shop.send(uid, f"✅ Buyurtmangiz qabul qilindi!\n\n📋 Raqam(lar): {ids}\n"
+    shop.receipt(uid, f"✅ Buyurtmangiz qabul qilindi!\n\n📋 Raqam(lar): {ids}\n"
               f"{detail}\n💰 Jami: {shop.money(total)}\n"
               "📦 Holati: Ko‘rib chiqilmoqda\n\n"
               "DON WEAR’ni tanlaganingiz uchun chin dildan rahmat! 🤍\n"
               "Do‘kon buyurtmangizni ko‘rib chiqadi. Holatini /myorders orqali kuzatishingiz mumkin.\n"
               "Xaridingiz barakali bo‘lsin!",
-              reply_markup=shop.main_menu(uid))
+              received[0][1:])

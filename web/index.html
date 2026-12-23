@@ -12,10 +12,8 @@
 <body>
 <header class="top"><div class="wrap bar">
   <a class="brand" href="#"><span class="seal">DW</span><span>DON WEAR<small>ONLAYN DO‘KON</small></span></a>
-  <nav aria-label="Do‘kon bo‘limlari">
-    <button id="fav-open" class="quiet"><span aria-hidden="true">♡</span> Sevimlilar <b id="fav-count">0</b></button>
-    <button id="cart-open" class="quiet"><span aria-hidden="true">▤</span> Savat <b id="cart-count">0</b></button>
-  </nav>
+  <button id="sound" class="quiet" aria-pressed="true">Ovoz</button>
+
 </div></header>
 <main class="wrap">
   <section class="hero" aria-labelledby="hero-title">
@@ -25,12 +23,12 @@
     <a class="primary" href="#catalog">Katalogni ko‘rish <span aria-hidden="true">↘</span></a></div>
     <div class="hero-art" aria-hidden="true"><span>DW</span><small>DON WEAR / EST.</small></div>
   </section>
-  <p id="demo-note" class="notice" hidden>Bu sinov katalogi. Haqiqiy buyurtma yuborilmaydi.</p>
+  <p id="demo-note" class="notice" hidden>Katalog namunalari · Buyurtma berish yopiq.</p>
   <section id="catalog" class="collection">
     <div class="section-title"><div><p class="eyebrow">01 / KOLLEKSIYA</p><h2>Katalog</h2></div>
     <button class="quiet" id="size-open">O‘lcham bo‘yicha yordam</button></div>
-    <form id="search-form" role="search"><label class="sr" for="search">Model yoki rangni qidiring</label>
-      <input type="search" id="search" placeholder="Model yoki rangni qidiring…" maxlength="80" autocomplete="off">
+    <form id="search-form" role="search"><label class="sr" for="search">Model, rang yoki o‘lchamni qidiring</label>
+      <input type="search" id="search" placeholder="Model, rang yoki o‘lchamni qidiring…" maxlength="80" autocomplete="off">
     </form>
     <div id="filters" class="filters" aria-label="Kategoriyalar"></div>
     <p id="catalog-state" role="status">Katalog yuklanmoqda…</p>
@@ -49,5 +47,10 @@
   <p id="product-price"></p><div class="choices"><label>O‘lcham<select id="size"></select></label><label>Rang<select id="color"></select></label></div>
   <button id="add" class="primary" type="button">Savatga qo‘shish</button></dialog>
 <p id="toast" role="status" hidden></p>
+<nav id="orbit" aria-label="Do‘kon bo‘limlari"><button id="search-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6"/></svg>Qidiruv</button>
+<button id="catalog-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Katalog</button>
+<button id="fav-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21C-10 6 6 -2 12 6C18 -2 34 6 12 21Z"/></svg>Sevimlilar<b id="fav-count">0</b></button>
+<button id="cart-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16l1 14H3zM8 10V6a4 4 0 0 1 8 0v4"/></svg>Savat<b id="cart-count">0</b></button>
+</nav>
 </body>
 </html>

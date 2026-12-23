@@ -1,4 +1,4 @@
-"""Local preview; on Render, a configured token activates the isolated owner-only trial."""
+"""Local preview; on Render, orders are relayed to the owner with temporary local history."""
 import json
 import os
 import sqlite3
@@ -55,6 +55,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="donwear-trial-") as folder:
             os.environ["DB_PATH"] = str(Path(folder) / "trial.sqlite3")
             os.environ["DONWEAR_TRIAL"] = "1"
+            os.environ["DONWEAR_RELAY"] = "1"
             sys.argv[:] = [sys.argv[0]]
             from main import main as bot_main
             bot_main()
