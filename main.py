@@ -46,6 +46,8 @@ ADMIN_COMMANDS = [
     ("retry", "Tasdiqlanmagan postni qayta urinish"),
     ("markposted", "Postni chiqdi deb belgilash"),
     ("cjauto", "CJ avtomatik import va tariflar"),
+    ("cjseason", "Qish, bahor, yoz yoki kuzni tanlash"),
+    ("adminhelp", "Admin buyruqlari va vazifalari"),
     ("cjtest", "CJ API va maxfiy import sinovi"),
     ("cjsearch", "CJ mahsulot qidirish"),
     ("cjimport", "CJ mahsulotni xomaki yuklash"),
@@ -299,7 +301,10 @@ class Shop:
         num = int(value)
         if uid == self.admin and action == "manage":
             self.panel_step = None
-            cmds = {0:"/panel", 2:"/orders", 3:"/posts"}
+            cmds = {0:"/panel", 2:"/orders", 3:"/posts", 8:"/cjseason", 9:"/adminhelp", 14:"/cjauto"}
+            seasons={10:"qish",11:"bahor",12:"yoz",13:"kuz"}
+            if num in seasons:
+                return self.admin_command("/cjauto",seasons[num],{},update["update_id"])
             if num in cmds:
                 return self.admin_command(cmds[num],"",{},update["update_id"])
             prompts = {
@@ -395,6 +400,14 @@ class Shop:
         return chat["id"]
 
     def admin_command(self, cmd, arg, msg, source):
+        if cmd == "/cjseason":
+            import cj_ai
+            self.panel_step=None
+            current=cj_ai.SEASONS[cj_ai.season(self)][0]
+            return self.send(self.admin,"🗓 Mavsum: "+current+"\nTanlangan mavsum uchun yangi qoralamalar saralanadi. Eski e’lonlar o‘chirilmaydi.",reply_markup=self.keys((self.button("❄️ Qish","manage:10"),self.button("🌷 Bahor","manage:11")),(self.button("☀️ Yoz","manage:12"),self.button("🍂 Kuz","manage:13")),(self.button("🤖 Tavsiyalar","manage:14"),self.button("‹ Orqaga","manage:0"))))
+        if cmd == "/adminhelp":
+            self.panel_step=None
+            return self.send(self.admin,"⚙️ Admin buyruqlari\n"+"\n".join("/"+name+" — "+description for name,description in ADMIN_COMMANDS)+"\n/photo ID — mahsulotga qo‘shimcha rasm\n/reply ID matn — mijozga javob\n/cjauto qish, /cjauto bahor, /cjauto yoz, /cjauto kuz — mavsumni almashtirish\n/cjauto ai on yoki off — AI ni yoqish yoki o‘chirish\n/cjauto on yoki off — avtomatik importni boshqarish",reply_markup=self.keys((self.button("‹ Orqaga","manage:0"),)))
         if cmd in ("/cjauto", "/cjtest", "/cjsearch", "/cjimport", "/cjpublish"):
             return cj_import.admin_command(self, cmd, arg, source)
         if cmd == "/reply":
@@ -432,7 +445,9 @@ class Shop:
                 reply_markup=self.keys((key("＋ Mahsulot qo‘shish",1),),
                 (key("📦 Buyurtmalar",2),key("🚚 Holat",6)),
                 (key("🛍 Mahsulotlar",3),key("📷 Rasm qo‘shish",5)),
-                (key("Narxni o‘zgartirish",4),key("Yashirish",7))))
+                (key("Narxni o‘zgartirish",4),key("Yashirish",7)),
+                (key("🗓 Mavsum tanlash",8),key("🤖 AI tavsiyalar",14)),
+                (key("📖 Buyruqlar izohi",9),)))
         if cmd == "/photo":
             if not msg.get("photo") or not re.fullmatch(r"[1-9][0-9]{0,17}",arg) or not self.product(int(arg)):
                 return self.send(self.admin,"Rasm izohiga /photo va mahsulot raqamini yozing.")
