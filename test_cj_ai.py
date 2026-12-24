@@ -58,3 +58,29 @@ class AITests(unittest.TestCase):
             cj_import.auto_settings(self.shop,'winter')
             self.assertEqual(self.shop.setting('cj:terms'),cj_ai.TERMS)
         self.assertEqual(self.db.execute('SELECT count(*) FROM products').fetchone()[0],0)
+    def test_season_switch_and_filter(self):
+        self.shop.admin_command('/cjauto','yoz',{},1)
+        self.assertEqual(cj_ai.season(self.shop),'summer')
+        self.assertEqual(self.shop.setting('cj:next'),'0')
+        supplier=Mock(); supplier.search.return_value=[{'id':'P1'}]; supplier.detail.return_value=self.data
+        self.ai.review.return_value={**self.ai.review.return_value,'score':50}
+        with patch('cj_ai.configured',return_value=True), patch('cj_ai.Client',return_value=self.ai), patch('cj_import.usd_rate',return_value='12500'):
+            cj_import.batch(self.shop,supplier,100000)
+            self.assertEqual([x.args[0] for x in supplier.search.call_args_list],cj_ai.SEASONS['summer'][1].split(','))
+            cj_import.auto_settings(self.shop,'')
+            self.assertNotIn('/cjimport P1',self.api.actions[-1][1]['text'])
+            self.assertIn('tavsiya qilinmadi',self.api.actions[-1][1]['text'])
+        self.shop.admin_command('/cjauto','baxor',{},2)
+        self.assertEqual(cj_ai.season(self.shop),'spring')
+        self.assertIn('yangi saralash kutilmoqda',self.api.actions[-1][1]['text'])
+        self.assertNotIn('/cjimport P1',self.api.actions[-1][1]['text'])
+    def test_season_buttons_admin_only(self):
+        self.shop.admin_command('/panel','',{},1)
+        self.assertIn('Mavsum tanlash',str(self.api.actions[-1]))
+        self.shop.admin_command('/adminhelp','',{},1)
+        self.assertIn('/cjseason',self.api.actions[-1][1]['text'])
+        for uid in (2,1):
+            self.shop.callback({'update_id':uid,'callback_query':{'id':'x','from':{'id':uid},'message':{'chat':{'id':uid,'type':'private'}},'data':'manage:13'}})
+            self.assertEqual(cj_ai.season(self.shop),'autumn' if uid==1 else 'winter')
+    def test_fingerprint_separate_seasons(self):
+        self.assertNotEqual(cj_ai.fingerprint({**self.data,'season':'winter'}),cj_ai.fingerprint({**self.data,'season':'summer'}))
