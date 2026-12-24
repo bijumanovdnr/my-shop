@@ -779,7 +779,7 @@ def main():
             LOG.info("Channel sync: %s", "ready" if shop.sync else "permission unavailable")
         configure_bot(api, int(admin), trial=trial)
         if url and os.environ.get("CJ_API_KEY"):
-            threading.Thread(target=cj_import.startup_probe, args=(url,), daemon=True).start()
+            threading.Thread(target=cj_import.startup_probe, args=(url,api,int(admin)), daemon=True).start()
         offset = int(shop.setting("offset", "0"))
         LOG.info("DonWear started. Press Ctrl+C to stop.")
         pending = True
