@@ -84,3 +84,16 @@ class AITests(unittest.TestCase):
             self.assertEqual(cj_ai.season(self.shop),'autumn' if uid==1 else 'winter')
     def test_fingerprint_separate_seasons(self):
         self.assertNotEqual(cj_ai.fingerprint({**self.data,'season':'winter'}),cj_ai.fingerprint({**self.data,'season':'summer'}))
+
+
+    def test_audience_options_and_permissions(self):
+        self.assertEqual(cj_ai.audience(self.shop),'men')
+        self.shop.callback({'update_id':2,'callback_query':{'id':'x','from':{'id':2},'message':{'chat':{'id':2,'type':'private'}},'data':'manage:20'}})
+        self.assertEqual(cj_ai.audience(self.shop),'men')
+        self.shop.admin_command('/cjauto','audience women',{},1)
+        self.assertEqual(cj_ai.audience(self.shop),'women')
+        self.assertTrue(all(g=='women' for _,g in cj_ai.search_terms(self.shop,'winter',0)))
+        self.assertFalse(cj_ai.matches(self.data,self.shop))
+        self.shop.admin_command('/cjauto','audience both',{},2)
+        self.assertEqual([g for _,g in cj_ai.search_terms(self.shop,'winter',0)],['men','women','men','women'])
+        self.assertNotEqual(cj_ai.fingerprint({**self.data,'audience':'women'}),cj_ai.fingerprint(self.data))

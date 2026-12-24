@@ -93,6 +93,14 @@ class PublicHTTPTest(unittest.TestCase):
                     self.assertIn("object-src 'none'",r.headers["Content-Security-Policy"])
                 with urllib.request.urlopen(url+"/api/catalog") as r:
                     body=json.load(r)
+                self.assertEqual(body["season"],"winter")
+                shop.set_setting("cj:season","spring")
+                with urllib.request.urlopen(url+"/api/catalog") as r:
+                    self.assertEqual(json.load(r)["season"],"spring")
+                for name in ("winter","spring","summer","autumn"):
+                    with urllib.request.urlopen(url+"/season/"+name+".jpg") as r:
+                        self.assertEqual(r.headers["Content-Type"],"image/jpeg")
+                        self.assertTrue(r.read().startswith(b"\xff\xd8"))
                 self.assertEqual(len(body["products"]),1)
                 self.assertEqual(body["products"][0]["title"],"Kofta")
                 self.assertNotIn("source",body["products"][0])

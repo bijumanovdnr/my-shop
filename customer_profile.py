@@ -35,9 +35,10 @@ def verify(raw, token, now=None):
 def profile(db,user):
     uid=int(user['id'])
     rows=db.execute("SELECT id,title,price,size,color,quantity,status FROM orders WHERE uid=? ORDER BY id DESC LIMIT 50",(uid,)).fetchall()
-    count=db.execute("SELECT COUNT(*) AS n FROM orders WHERE uid=? AND status='yetkazildi'",(uid,)).fetchone()['n']
+    counts=db.execute("SELECT COUNT(*) AS total, SUM(CASE WHEN status='yetkazildi' THEN 1 ELSE 0 END) AS done, SUM(CASE WHEN status NOT IN ('yetkazildi','bekor') THEN 1 ELSE 0 END) AS active FROM orders WHERE uid=?",(uid,)).fetchone()
+    count=counts['done'] or 0
     return {'user':user,'orders':[{'id':str(r['id']),'title':r['title'],'price':r['price'],'size':r['size'],'color':r['color'],'quantity':r['quantity'],'status':r['status']} for r in rows],
-            'points':int(count),'points_note':'Yetkazilgan har bir buyurtma uchun 1 ball. Hozircha ballar pul yoki chegirma emas.'}
+            'summary':{'total':int(counts['total']),'active':int(counts['active'] or 0),'delivered':int(count)},'points':int(count),'points_note':'Yetkazilgan har bir buyurtma uchun 1 ball. Hozircha ballar pul yoki chegirma emas.'}
 
 def day_start(now=None):
     day=datetime.fromtimestamp(now if now is not None else time.time(),TZ)

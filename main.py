@@ -51,6 +51,7 @@ ADMIN_COMMANDS = [
     ("markposted", "Postni chiqdi deb belgilash"),
     ("cjauto", "CJ avtomatik import va tariflar"),
     ("cjreview", "AI tavsiyalarini rasmli ko‘rish va tasdiqlash"),
+    ("cjmargin", "Ustamani foizda belgilash"),
     ("cjseason", "Qish, bahor, yoz yoki kuzni tanlash"),
     ("adminhelp", "Admin buyruqlari va vazifalari"),
     ("cjtest", "CJ API va maxfiy import sinovi"),
@@ -221,6 +222,28 @@ class Shop:
     def money(price):
         return f"{price:,}".replace(",", " ") + " so‘m"
 
+    def channel_buttons(self, pid=None):
+        base=f"https://t.me/{self.username}?start="
+        catalog={"text":"✨ Kolleksiyani ko‘rish","url":base+"catalog"}
+        if pid is None: return self.keys((catalog,))
+        return self.keys(({"text":"🛍 Kiyimni ko‘rish · buyurtma","url":base+f"p_{pid}"},),(catalog,))
+
+    def link_channel_post(self, post, pid=None):
+        # Only add buttons to the configured channel. Preserve unrelated existing buttons.
+        if not self.sync or str(post.get("chat",{}).get("id")) != self.setting("channel_id"): return
+        old=post.get("reply_markup",{}).get("inline_keyboard",[])
+        wanted=self.channel_buttons(pid)["inline_keyboard"]
+        # Product links are added to manual product posts; generic posts retain their custom keyboards.
+        if pid is None and (old or self.db.execute("SELECT id FROM products WHERE post_id=?", (post["message_id"],)).fetchone()): return
+        urls={b.get("url") for row in old for b in row}
+        add=[row for row in wanted if row[0]["url"] not in urls]
+        if not add:return
+        try:
+            self.api.call("editMessageReplyMarkup",chat_id=post["chat"]["id"],message_id=post["message_id"],reply_markup={"inline_keyboard":old+add})
+        except TelegramError as exc:
+            if pid is not None and exc.code!=400:
+                self.best_effort(self.admin,f"Kanal posti #{post['message_id']} uchun tugma qo‘shilmadi. Bot huquqini tekshiring.")
+
     def card(self, chat, product, *, channel=False, edit=False):
         p = product
         text = (f"✨ {p['title']}\n"
@@ -233,12 +256,16 @@ class Shop:
         description=self.setting("description:"+str(p["id"]))[:400]
         if description:
             text += "\n\n"+description
+        bundle=self.setting("cj:bundle:"+str(p["id"]))
+        if bundle:
+            info=json.loads(bundle)
+            text += "\n\nDonalab e’lon narxi: "+self.money(info["single_total"])+"\nTo‘plam chegirmasi: 5%"
+            # The product description identifies exact individual sizes and colours.
+
         if channel:
-            btn = {"text": "Buyurtma berish",
-                   "url": f"https://t.me/{self.username}?start=p_{p['id']}"}
+            args={"reply_markup":self.channel_buttons(p["id"])}
         else:
-            btn = self.button("🛍 Buyurtma berish", f"buy:{p['id']}")
-        args = {"reply_markup": self.keys((btn,))}
+            args={"reply_markup":self.keys((self.button("🛍 Buyurtma berish", f"buy:{p['id']}"),))}
         if self.trial and not self.relay and not channel and chat != self.admin:
             text += "\n\nHaqiqiy buyurtma hali ochilmagan."
             args = {}
@@ -309,6 +336,17 @@ class Shop:
             self.panel_step = None
             cmds = {0:"/panel", 2:"/orders", 3:"/posts", 8:"/cjseason", 9:"/adminhelp", 14:"/cjreview",15:"/cjauto",16:"/stats"}
             seasons={10:"qish",11:"bahor",12:"yoz",13:"kuz"}
+            if num == 22:
+                self.panel_step=22
+                return self.admin_command("/cjmargin","",{},update["update_id"])
+            if num == 23:
+                import cj_approval
+                return cj_approval.list_reviews(self)
+            if num == 18:
+                import cj_ai
+                return self.send(self.admin,"Kimlar uchun saralaymiz? Hozir: "+cj_ai.AUDIENCES[cj_ai.audience(self)],reply_markup=self.keys((self.button("Erkaklar","manage:19"),self.button("Ayollar","manage:20")),(self.button("Ikkalasi","manage:21"),),(self.button("‹ Orqaga","manage:0"),)))
+            if num in (19,20,21):
+                return self.admin_command("/cjauto","audience "+{19:"men",20:"women",21:"both"}[num],{},update["update_id"])
             if num == 17:
                 import cj_approval
                 return cj_approval.group_view(self)
@@ -326,7 +364,7 @@ class Shop:
                 self.panel_step = num
                 return self.send(uid,prompts[num],reply_markup=self.keys((self.button("‹ Orqaga","manage:0"),)))
             return
-        if action in ("cjview", "cjvariant", "cjapprove", "cjreject", "cjcancel", "cjsave", "cjgroup", "cjclear"):
+        if action in ("cjview", "cjvariant", "cjapprove", "cjreject", "cjcancel", "cjsave", "cjgroup", "cjclear", "cjlook", "cjlookok"):
             if uid != self.admin: return
             import cj_approval
             return cj_approval.callback(self,action,num,extras,update["update_id"])
@@ -413,6 +451,13 @@ class Shop:
         return chat["id"]
 
     def admin_command(self, cmd, arg, msg, source):
+        if cmd == "/cjmargin":
+            try:
+                if not arg: self.panel_step=22
+                return cj_import.set_margin(self,arg)
+            except cj_import.CJError as exc:
+                self.panel_step=22
+                return self.send(self.admin,str(exc))
         if cmd == "/stats": return customer_profile.stats(self)
         if cmd == "/cost": return customer_profile.set_cost(self,arg)
         if cmd == "/cjreview":
@@ -439,6 +484,9 @@ class Shop:
             row = self.product(int(match[1])) if match else None
             if not row:
                 return self.send(self.admin,cmd+" mahsulotID yangi_narx")
+            bundle=self.setting("cj:bundle-member:"+str(row["id"]))
+            if self.setting("cj:bundle:"+str(row["id"])) or (bundle and self.product(int(bundle))):
+                return self.send(self.admin,"To‘plam narxi va 5% chegirmasi bog‘langan. Avval to‘plamni yashiring: /hide "+(bundle or str(row["id"])))
             if cmd=="/sale" and int(match[2])>=row["price"]:
                 return self.send(self.admin,"Chegirma narxi joriy narxdan past bo‘lishi kerak.")
             if row["post_id"]:
@@ -471,7 +519,8 @@ class Shop:
                 (key("Narxni o‘zgartirish",4),key("Yashirish",7)),
                 (key("🗓 Mavsum tanlash",8),key("🤖 AI tavsiyalar",14)),
                 (key("⚙️ CJ sozlamalari",15),key("📊 Hisobot",16)),
-                (key("📖 Buyruqlar izohi",9),)))
+                (key("👥 Kimlar uchun",18),key("💰 Ustama foizi",22)),
+                (key("📖 Buyruqlar izohi",9),) ))
         if cmd == "/photo":
             if not msg.get("photo") or not re.fullmatch(r"[1-9][0-9]{0,17}",arg) or not self.product(int(arg)):
                 return self.send(self.admin,"Rasm izohiga /photo va mahsulot raqamini yozing.")
@@ -533,6 +582,7 @@ class Shop:
                         self.db.execute("INSERT INTO products(id,title,price,sizes,colors,photo,category,post,post_id,source)"
                                         " VALUES(?,?,?,?,?,?,?,'sent',?,?)", (source,*values,mid,source))
                 self.set_setting("manual:"+str(mid),1)
+                if not old: self.link_channel_post(msg,source)
                 return self.best_effort(self.admin, f"✅ Kanal posti #{mid} katalogda yangilandi. /shop")
             queued = self.setting("autopost") == "on"
             with self.db:
@@ -547,6 +597,9 @@ class Shop:
         if cmd == "/hide":
             if not re.fullmatch(r"[0-9]{1,18}", arg):
                 return self.send(self.admin, "Ishlatish: /hide 12")
+            bundle=self.setting("cj:bundle-member:"+arg)
+            if bundle and self.product(int(bundle)):
+                return self.send(self.admin,"Bu mahsulot faol to‘plamda. Avval /hide "+bundle+" orqali to‘plamni yashiring.")
             with self.db:
                 self.db.execute("UPDATE products SET active=0,post=CASE WHEN post='queued' THEN 'off' ELSE post END WHERE id=?",
                                 (arg,))
@@ -625,6 +678,9 @@ class Shop:
             if lines and lines[0].strip().lower() == "#donwear":
                 if self.relay:
                     return self.admin_command("_channel", "\n".join(lines[1:]), post, update["update_id"])
+            # New ordinary text or single-photo posts can open the catalog without importing a product.
+            if "channel_post" in update and lines and not post.get("media_group_id") and (post.get("text") or post.get("photo")):
+                if not post.get("is_automatic_forward"): self.link_channel_post(post)
             return
         if "callback_query" in update:
             return self.callback(update)
@@ -638,7 +694,7 @@ class Shop:
         if uid == self.admin and self.panel_step:
             step, self.panel_step = self.panel_step, None
             if not body.startswith("/"):
-                cmd = {1:"/add",4:"/price",5:"/photo",6:"/status",7:"/hide"}[step]
+                cmd = {1:"/add",4:"/price",5:"/photo",6:"/status",7:"/hide",22:"/cjmargin"}[step]
                 return self.admin_command(cmd,body,msg,update["update_id"])
         if body == "/":
             return self.help(uid)
@@ -683,9 +739,19 @@ class Shop:
         if cmd == "/shop":
             if not self.public_url:
                 return self.send(uid, "Onlayn sayt hali ulanmagan. /catalog orqali katalogni ko‘rishingiz mumkin.")
-            return self.send(uid, "🛍 DON WEAR · Onlayn do‘kon\n\nSizga yoqqan libosni topishingizni tilaymiz. "
-                             "Pastdagi «Do‘kon sayti» tugmasi orqali katalogni oching. 🤍",
-                             reply_markup=self.keys(({"text":"🛍 Do‘konni ochish","web_app":{"url":self.public_url}},)))
+            text="🛍 DON WEAR · Onlayn do‘kon\n\nSizga yoqqan libosni topishingizni tilaymiz. Pastdagi tugma orqali katalogni oching. 🤍"
+            keys=self.keys(({"text":"🛍 Do‘konni ochish","web_app":{"url":self.public_url}},))
+            if self.persistent and self.public_url.startswith("https://"):
+                import cj_ai
+                season=cj_ai.season(self)
+                if season=="custom": season="winter"
+                try:
+                    return self.api.call("sendPhoto",chat_id=uid,photo=self.public_url.rstrip("/")+"/season/"+season+".jpg",caption=text,reply_markup=keys)
+                except TelegramError:
+                    pass
+            return self.send(uid,text,reply_markup=keys)
+        if cmd == "/start" and arg.strip()=="catalog":
+            return self.catalog(uid)
         if cmd == "/start" and re.fullmatch(r"p_[0-9]{1,18}", arg):
             p = self.product(int(arg[2:]))
             return self.card(uid, p) if p else self.send(uid, "Bu mahsulot hozir mavjud emas. /catalog")

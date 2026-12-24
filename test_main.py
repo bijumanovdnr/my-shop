@@ -64,6 +64,7 @@ class ShopTest(unittest.TestCase):
         self.assertEqual(post["photo"], "test-file-id")
         self.assertEqual(post["reply_markup"]["inline_keyboard"][0][0]["url"],
                          "https://t.me/DonWearTestBot?start=p_1")
+        self.assertEqual(post["reply_markup"]["inline_keyboard"][1][0]["url"],"https://t.me/DonWearTestBot?start=catalog")
         self.msg(4, "/start p_1")
         self.assertEqual(self.api.actions[-1][0], "sendPhoto")
         n = self.click(4, "buy:1")
@@ -227,6 +228,8 @@ class RelayTest(unittest.TestCase):
         self.assertIsNone(self.app.product(12))
         post["chat"]["id"]=-1004444
         self.app.handle(dict(channel_post=post,update_id=12))
+        buttons=[params for method,params in self.api.actions if method=="editMessageReplyMarkup"]
+        self.assertEqual(buttons[-1]["reply_markup"]["inline_keyboard"][0][0]["url"],"https://t.me/DonWearTestBot?start=p_12")
         post["caption"]=post["caption"].replace("50000","60000")
         self.app.handle(dict(edited_channel_post=post,update_id=13))
         self.assertEqual(self.app.product(12)["price"],60000)

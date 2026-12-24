@@ -78,3 +78,35 @@ dialog[open]{animation:bloom .2s ease-out}.favorite[aria-pressed=true]{animation
 .size-assist{display:grid;gap:6px;margin:12px 0;padding:10px;border:1px solid var(--edge);border-radius:9px}.size-assist p{font-size:12px;margin:0}
 #old-price{text-decoration:line-through;margin-top:0}
 @media(max-width:360px){#profile-open,#sound{font-size:11px;padding:7px}.brand{font-size:12px;gap:4px}.header-actions{gap:4px}}
+
+/* Personal cabinet: clear hierarchy, responsive scroll area and native controls. */
+#profile-dialog{width:min(95vw,550px);height:min(88dvh,780px);max-height:92dvh;padding:0;overflow:auto;border-radius:22px}
+#profile-dialog .dialog-head{position:sticky;top:0;z-index:2;background:#191816;padding:15px 20px;border-bottom:1px solid var(--edge);margin:0}
+#profile-body{padding:16px 20px 8px;display:grid;gap:15px}
+#profile-refresh{display:block;margin:0 20px 20px;width:calc(100% - 40px)}
+.profile-hero{padding:16px;border:1px solid #84704c;border-radius:18px;background:linear-gradient(145deg,#413323,#211e19 70%);box-shadow:0 7px 18px #0003}
+.profile-hero .profile-card{background:none;padding:0;border:0;gap:13px}
+.profile-avatar{width:62px;height:62px;font-size:29px;background:linear-gradient(135deg,#f7dfa8,#b28a4c);box-shadow:0 0 0 4px #f2c47b16}
+.profile-name{min-width:0;overflow-wrap:anywhere}.profile-name h3{margin:4px 0;font-size:23px;line-height:1.2}.profile-kicker{color:var(--gold);font-size:11px;font-weight:650;letter-spacing:.05em}
+.profile-verified{margin-top:14px;display:inline-block;color:#c4e4bc;font-size:12px}
+.profile-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.profile-metric{padding:12px 7px;border:1px solid var(--edge);border-radius:12px;background:#211f1c;display:grid;gap:5px;text-align:center}
+.profile-metric strong{font-size:25px;color:var(--gold)}.profile-metric span{font-size:12px;color:var(--soft)}
+.profile-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}.profile-actions button:last-child{grid-column:1/-1}
+#profile-body>h3{margin:5px 0 0}.profile-tabs{display:flex;gap:8px}.profile-tabs button{flex:1}.profile-tabs button[aria-pressed=true]{background:var(--gold);color:#241a0a;font-weight:700}
+.profile-empty{text-align:center;border:1px dashed var(--edge);border-radius:14px;padding:24px 12px}.profile-empty p{font-size:13px}
+.profile-order-top{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:9px;font-size:13px}.profile-order-price{font-weight:700;color:var(--gold)}
+.profile-progress{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin-top:10px}.profile-progress span{height:4px;background:#444039;border-radius:6px}.profile-progress .reached{background:var(--gold)}
+.profile-note{font-size:12px;color:var(--soft);margin:0}
+@media(max-width:480px){#profile-dialog{width:100%;height:94dvh;max-height:94dvh;border-radius:18px 18px 0 0;margin:auto auto 0}#profile-body{padding:14px}#profile-dialog .dialog-head{padding:12px 14px}}
+
+/* A season-specific editorial photograph, kept legible even in narrow Telegram windows. */
+.hero{position:relative;isolation:isolate;background:#211e1a;min-height:clamp(240px,43vw,455px)}
+.season-cover{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center right;z-index:-2}
+.hero:before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#17130fdc 0%,#17130f80 38%,transparent 68%);z-index:-1}
+.hero-copy{z-index:0;max-width:52%}
+.hero .eyebrow{letter-spacing:.12em;color:#f1d6a7}
+#product-description{white-space:pre-line}
+@media(max-width:660px){.hero{display:flex;flex-direction:column;align-items:stretch;min-height:0;background:#201d19}
+.season-cover{position:static;object-fit:contain;aspect-ratio:836/470;height:auto;width:100%;z-index:0}
+.hero:before{display:none}.hero-copy{max-width:none;padding:16px 18px 20px}.hero h1{font-size:clamp(30px,9vw,45px)}.hero a{margin-top:12px}}

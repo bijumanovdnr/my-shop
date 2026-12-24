@@ -9,11 +9,11 @@ from cj_import import NoRedirect, valid_photo, text
 
 MODEL = 'gemini-3.1-flash-lite'
 SEASONS = {
-    'winter': ('Qish', 'men wool coat,men oversized knit sweater,men winter trousers,men winter classic jacket', 'winter coats, thick knitwear, winter trousers and classic winter jackets; reject summer clothing'),
-    'spring': ('Bahor', 'men lightweight trench coat,men fine knit sweater,men pleated trousers,men classic light jacket', 'spring transitional lightweight layers, fine knitwear, trench coats and classic trousers; reject heavy winter and beach clothing'),
-    'summer': ('Yoz', 'men linen shirt,men oversized cotton shirt,men classic summer trousers,men knit polo', 'summer breathable light-looking classic shirts, polo, relaxed trousers; reject heavy knitwear and winter outerwear'),
-    'autumn': ('Kuz', 'men classic trench coat,men quarter zip sweater,men suede style jacket,men autumn trousers', 'autumn transitional coats, knitwear, classic jackets and trousers; reject summer beach clothing'),
-    'custom': ('Qo‘lda', '', 'classic and minimal oversize menswear matching the requested search'),
+    'winter': ('Qish', 'men wool coat,men oversized knit sweater,men winter trousers,men winter classic boots', 'winter coats, thick knitwear, winter trousers, classic boots and winter jackets; reject summer clothing'),
+    'spring': ('Bahor', 'men lightweight trench coat,men fine knit sweater,men pleated trousers,men classic loafers', 'spring transitional lightweight layers, fine knitwear, trench coats and classic trousers and loafers; reject heavy winter and beach clothing'),
+    'summer': ('Yoz', 'men linen shirt,men oversized cotton shirt,men classic summer trousers,men classic summer loafers', 'summer breathable light-looking classic shirts, polo, relaxed trousers and summer footwear; reject heavy knitwear and winter outerwear'),
+    'autumn': ('Kuz', 'men classic trench coat,men quarter zip sweater,men autumn classic boots,men autumn trousers', 'autumn transitional coats, knitwear, classic jackets, trousers and boots; reject summer beach clothing'),
+    'custom': ('Qo‘lda', '', 'classic and minimal oversize fashion matching the requested search'),
 }
 ALIASES = {'qish':'winter','bahor':'spring','baxor':'spring','yoz':'summer','kuz':'autumn','fall':'autumn'}
 TERMS = SEASONS['winter'][1]
@@ -22,8 +22,36 @@ def season(store):
     value=store.setting('cj:season','winter')
     return value if value in SEASONS else 'winter'
 
+AUDIENCES={'men':'Erkaklar','women':'Ayollar','both':'Erkaklar va ayollar'}
+WOMEN_TERMS={
+    'winter':'women classic wool coat,women oversized knit sweater,women winter wide leg trousers,women winter boots',
+    'spring':'women classic trench coat,women fine knit cardigan,women pleated skirt,women loafers',
+    'summer':'women linen blouse,women wide leg trousers,women classic dress,women minimal sandals',
+    'autumn':'women classic trench coat,women oversized sweater,women autumn trousers,women classic boots',
+}
+def audience(store):
+    a=store.setting('cj:audience','men')
+    return a if a in AUDIENCES else 'men'
+
+def search_terms(store,selected,now):
+    a=audience(store)
+    if selected=='custom':
+        return [(t.strip(),a) for t in store.setting('cj:terms','hoodie').split(',')[:4]]
+    men=SEASONS[selected][1].split(',')
+    women=WOMEN_TERMS[selected].split(',')
+    if now//21600%4==3:
+        men[1]="men classic leather belt" if selected in ('spring','summer') else "men classic scarf"
+        women[1]="women classic handbag" if selected in ('spring','summer') else "women classic scarf"
+    if a=='men': return [(t,a) for t in men]
+    if a=='women': return [(t,a) for t in women]
+    i=(now//21600%2)*2
+    return [(t,g) for pair in zip(men[i:i+2],women[i:i+2]) for t,g in zip(pair,('men','women'))]
+
+def matches(data,store):
+    return audience(store)=='both' or data.get('audience','men')==audience(store)
+
 DAILY_CAP = 8
-VERSION = 2
+VERSION = 3
 
 class AIError(Exception):
     pass
@@ -35,7 +63,7 @@ def configured():
     return bool(os.environ.get('GEMINI_API_KEY', '').strip())
 
 def fingerprint(data):
-    raw = json.dumps([VERSION, data.get('season','winter'), data['title'], [(v.get('photo',''),v.get('option','')) for v in data['variants'][:16]]], ensure_ascii=False)
+    raw = json.dumps([VERSION, data.get('season','winter'), data.get('audience','men'), data['title'], [(v.get('photo',''),v.get('option','')) for v in data['variants'][:16]]], ensure_ascii=False)
     return hashlib.sha256(raw.encode()).hexdigest()
 
 def normalize(raw, visual):
@@ -70,7 +98,8 @@ class Client:
         catalog={'name':data['title'],'options':[v['option'] for v in data['variants'][:16]]}
         selected=data.get('season','winter')
         selected=selected if selected in SEASONS else 'winter'
-        instruction=('DON WEAR Uzbek menswear curator. Evaluate seasonal suitability: '+SEASONS[selected][2]+'. Evaluate classic, old money, quiet luxury, '
+        group=AUDIENCES.get(data.get('audience','men'),AUDIENCES['men'])
+        instruction=('DON WEAR Uzbek fashion curator. Target audience: '+group+'. Reject if intended gender is incompatible or unclear. Evaluate seasonal suitability: '+SEASONS[selected][2]+'. Evaluate classic, old money, quiet luxury, '
             'minimal oversize, neutral colors, avoiding prominent logos. Score below 70 if season is unsuitable or unclear. Score 0–100 for fit with these criteria, '
             'not verified quality or actual popularity. Use only supplied catalog evidence. Never invent fabric, '
             'warmth, brand, origin, sizes, quality or availability. If not confirmed, omit. '

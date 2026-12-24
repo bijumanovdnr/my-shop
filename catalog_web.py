@@ -29,6 +29,9 @@ LOG = logging.getLogger("donwear")
 def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, api=None, trial=False, database_url=None, bot_token=None):
     assets = {route: ((WEB / name).read_bytes(), mime) for route, (name, mime) in ASSETS.items()}
     assets["/cover.webp"] = (base64.b64decode((WEB / "cover.b64").read_bytes()), "image/webp")
+    for season in ("winter","spring","summer","autumn"):
+        file=WEB/(season+".jpg")
+        if file.is_file(): assets["/season/"+season+".jpg"]=(file.read_bytes(),"image/jpeg")
     db_uri = Path(path).resolve().as_uri() + "?mode=ro"
     photo_cache, lock = OrderedDict(), threading.Lock()
 
@@ -97,7 +100,7 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
         def do_GET(self):
             route = urlsplit(self.path).path
             if route in assets:
-                return self.reply(200, *assets[route], cache="public, max-age=86400" if route == "/cover.webp" else "no-store")
+                return self.reply(200, *assets[route], cache="public, max-age=86400" if route == "/cover.webp" or route.startswith("/season/") else "no-store")
             if route == "/api/me":
                 try:
                     auth=self.headers.get("Authorization","")
@@ -129,6 +132,8 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
                         row = db.execute("SELECT photo, (SELECT value FROM settings WHERE key='gallery:' || CAST(products.id AS TEXT)) AS gallery FROM products WHERE id=? AND active=1",
                                          (int(m[1]),)).fetchone()
                     else:
+                        selected=db.execute("SELECT value FROM settings WHERE key='cj:season'").fetchone()
+                        season=selected["value"] if selected and selected["value"] in ("winter","spring","summer","autumn") else "winter"
                         rows = db.execute("SELECT id,title,price,sizes,colors,category,photo, (SELECT value FROM settings WHERE key='description:' || CAST(products.id AS TEXT)) AS description, (SELECT value FROM settings WHERE key='sale:' || CAST(products.id AS TEXT)) AS old_price, (SELECT value FROM settings WHERE key='gallery:' || CAST(products.id AS TEXT)) AS gallery FROM products "
                                           "WHERE active=1 ORDER BY id DESC").fetchall()
             except sqlite3.Error:
@@ -139,7 +144,7 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
                 result = safe_photo(photos[index]) if index < len(photos) and photos[index] else None
                 return self.reply(200, *result, cache="public, max-age=300") if result else self.reply(404, b"", "text/plain")
             payload = {"categories": CATEGORIES, "bot": username, "channel": channel,
-                       "demo": not bool(username), "trial": bool(trial),
+                       "demo": not bool(username), "trial": bool(trial), "season": season,
                        "products": [{"id": str(p["id"]), "title": p["title"], "price": p["price"],
                                      "sizes": json.loads(p["sizes"]), "colors": json.loads(p["colors"]),
                                      "description": p["description"] or "",
