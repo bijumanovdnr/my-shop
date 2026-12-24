@@ -46,6 +46,7 @@ ADMIN_COMMANDS = [
     ("retry", "Tasdiqlanmagan postni qayta urinish"),
     ("markposted", "Postni chiqdi deb belgilash"),
     ("cjauto", "CJ avtomatik import va tariflar"),
+    ("cjreview", "AI tavsiyalarini rasmli ko‘rish va tasdiqlash"),
     ("cjseason", "Qish, bahor, yoz yoki kuzni tanlash"),
     ("adminhelp", "Admin buyruqlari va vazifalari"),
     ("cjtest", "CJ API va maxfiy import sinovi"),
@@ -227,6 +228,9 @@ class Shop:
                 f"🎨 Ranglar: {', '.join(json.loads(p['colors']))}\n\n"
                 "Yoqqan bo‘lsa, o‘zingizga mos variantni tanlang. 🤍\n"
                 "Mavjudligi va yetkazish muddatini do‘kon tasdiqlaydi.")
+        description=self.setting("description:"+str(p["id"]))[:400]
+        if description:
+            text += "\n\n"+description
         if channel:
             btn = {"text": "Buyurtma berish",
                    "url": f"https://t.me/{self.username}?start=p_{p['id']}"}
@@ -301,7 +305,7 @@ class Shop:
         num = int(value)
         if uid == self.admin and action == "manage":
             self.panel_step = None
-            cmds = {0:"/panel", 2:"/orders", 3:"/posts", 8:"/cjseason", 9:"/adminhelp", 14:"/cjauto"}
+            cmds = {0:"/panel", 2:"/orders", 3:"/posts", 8:"/cjseason", 9:"/adminhelp", 14:"/cjreview",15:"/cjauto"}
             seasons={10:"qish",11:"bahor",12:"yoz",13:"kuz"}
             if num in seasons:
                 return self.admin_command("/cjauto",seasons[num],{},update["update_id"])
@@ -317,6 +321,10 @@ class Shop:
                 self.panel_step = num
                 return self.send(uid,prompts[num],reply_markup=self.keys((self.button("‹ Orqaga","manage:0"),)))
             return
+        if action in ("cjview", "cjvariant", "cjapprove", "cjreject", "cjcancel"):
+            if uid != self.admin: return
+            import cj_approval
+            return cj_approval.callback(self,action,num,extras,update["update_id"])
         if action in ("webok", "webstop") and not extras:
             return web_orders.confirm(self, uid, num, cancel=action == "webstop")
         if action == "page":
@@ -400,6 +408,9 @@ class Shop:
         return chat["id"]
 
     def admin_command(self, cmd, arg, msg, source):
+        if cmd == "/cjreview":
+            import cj_approval
+            return cj_approval.list_reviews(self)
         if cmd == "/cjseason":
             import cj_ai
             self.panel_step=None
@@ -447,6 +458,7 @@ class Shop:
                 (key("🛍 Mahsulotlar",3),key("📷 Rasm qo‘shish",5)),
                 (key("Narxni o‘zgartirish",4),key("Yashirish",7)),
                 (key("🗓 Mavsum tanlash",8),key("🤖 AI tavsiyalar",14)),
+                (key("⚙️ CJ sozlamalari",15),),
                 (key("📖 Buyruqlar izohi",9),)))
         if cmd == "/photo":
             if not msg.get("photo") or not re.fullmatch(r"[1-9][0-9]{0,17}",arg) or not self.product(int(arg)):
@@ -477,7 +489,7 @@ class Shop:
             self.sync = True
             self.set_setting("channel_id", cid)
             self.set_setting("autopost", "on")
-            return self.send(self.admin, "Yoqildi. Endi faqat /add orqali yangi qo‘shgan mahsulotlaringiz chiqadi.")
+            return self.send(self.admin, "Yoqildi. Endi siz qo‘shgan va tasdiqlagan mahsulotlar kanalga chiqadi.")
         if cmd in ("/add", "_channel"):
             parts = [line.strip() for line in arg.splitlines() if line.strip()]
             if (len(parts) not in (4, 5) or not 1 <= len(parts[0]) <= 85
