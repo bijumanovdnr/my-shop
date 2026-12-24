@@ -9,10 +9,10 @@ from cj_import import NoRedirect, valid_photo, text
 
 MODEL = 'gemini-3.1-flash-lite'
 SEASONS = {
-    'winter': ('Qish', 'men wool coat,men oversized knit sweater,men winter trousers,men winter classic jacket', 'winter coats, thick knitwear, winter trousers and classic winter jackets; reject summer clothing'),
-    'spring': ('Bahor', 'men lightweight trench coat,men fine knit sweater,men pleated trousers,men classic light jacket', 'spring transitional lightweight layers, fine knitwear, trench coats and classic trousers; reject heavy winter and beach clothing'),
-    'summer': ('Yoz', 'men linen shirt,men oversized cotton shirt,men classic summer trousers,men knit polo', 'summer breathable light-looking classic shirts, polo, relaxed trousers; reject heavy knitwear and winter outerwear'),
-    'autumn': ('Kuz', 'men classic trench coat,men quarter zip sweater,men suede style jacket,men autumn trousers', 'autumn transitional coats, knitwear, classic jackets and trousers; reject summer beach clothing'),
+    'winter': ('Qish', 'men wool coat,men oversized knit sweater,men winter trousers,men winter classic boots', 'winter coats, thick knitwear, winter trousers, classic boots and winter jackets; reject summer clothing'),
+    'spring': ('Bahor', 'men lightweight trench coat,men fine knit sweater,men pleated trousers,men classic loafers', 'spring transitional lightweight layers, fine knitwear, trench coats and classic trousers and loafers; reject heavy winter and beach clothing'),
+    'summer': ('Yoz', 'men linen shirt,men oversized cotton shirt,men classic summer trousers,men classic summer loafers', 'summer breathable light-looking classic shirts, polo, relaxed trousers and summer footwear; reject heavy knitwear and winter outerwear'),
+    'autumn': ('Kuz', 'men classic trench coat,men quarter zip sweater,men autumn classic boots,men autumn trousers', 'autumn transitional coats, knitwear, classic jackets, trousers and boots; reject summer beach clothing'),
     'custom': ('Qo‘lda', '', 'classic and minimal oversize fashion matching the requested search'),
 }
 ALIASES = {'qish':'winter','bahor':'spring','baxor':'spring','yoz':'summer','kuz':'autumn','fall':'autumn'}
@@ -39,6 +39,9 @@ def search_terms(store,selected,now):
         return [(t.strip(),a) for t in store.setting('cj:terms','hoodie').split(',')[:4]]
     men=SEASONS[selected][1].split(',')
     women=WOMEN_TERMS[selected].split(',')
+    if now//21600%4==3:
+        men[1]="men classic leather belt" if selected in ('spring','summer') else "men classic scarf"
+        women[1]="women classic handbag" if selected in ('spring','summer') else "women classic scarf"
     if a=='men': return [(t,a) for t in men]
     if a=='women': return [(t,a) for t in women]
     i=(now//21600%2)*2

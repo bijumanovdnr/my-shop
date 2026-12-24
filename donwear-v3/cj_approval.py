@@ -11,7 +11,7 @@ TTL=1800
 
 def category(name):
     n=name.casefold()
-    if re.search(r'\b(boots?|shoes?|loafers?|sneakers?)\b',n): return 'oyoq'
+    if re.search(r'\b(boots?|shoes?|loafers?|sneakers?|sandals?)\b',n): return 'oyoq'
     if re.search(r'\b(trousers?|pants?|jeans?|shorts?|skirts?)\b',n): return 'pastki'
     if re.search(r'\b(dresses|dress|blouses?|blazers?|coats?|jackets?|sweaters?|hoodies?|shirts?|t-shirts?|polo|cardigans?|pullovers?|knitwear|vests?|trench|sweatshirts?)\b',n): return 'ustki'
     if re.search(r'\b(bags?|belts?|scarves|scarf|hats?)\b',n): return 'boshqa'
@@ -26,7 +26,7 @@ def options(variant, name):
     if len(parts)!=2: return None
     for size,color in (parts,parts[::-1]):
         if (re.fullmatch(r'(?:xxs|xs|s|m|l|xl|xxl|xxxl|[2-8]xl)',size) or
-            cat in ('pastki','oyoq') and re.fullmatch(r'[2-5][0-9]',size)) and color in COLORS:
+            (cat in ('pastki','oyoq') and re.fullmatch(r'[2-5][0-9]',size) or cat=='boshqa' and size in ('one size','onesize','free size'))) and color in COLORS:
             return cat,size.upper(),COLORS[color]
     return None
 
@@ -69,12 +69,17 @@ def list_reviews(shop):
             rows.append(d)
     rows.sort(key=lambda d:d['ai']['score'],reverse=True)
     buttons=[]
-    for d in rows[:12]:
+    from cj_bundle import proposals
+    looks=proposals(shop,rows)
+    for n,look in enumerate(looks,1):
+        t=token(shop,{'kind':'look','items':look})
+        buttons.append((shop.button('✨ Obraz '+str(n)+' · '+('Erkaklar' if look[0]['audience']=='men' else 'Ayollar')+' · '+look[0]['size']+'/'+look[2]['size'],f'cjlook:{t}'),))
+    for d in rows[:6]:
         t=token(shop,{'kind':'product','pid':d['pid'],'fingerprint':d['ai']['fingerprint']})
         buttons.append((shop.button(f"{d['ai']['score']}/100 · {d['ai']['title'][:40]}",f'cjview:{t}'),))
     buttons.append((shop.button('📋 Birgalikda tasdiqlash','manage:17'),))
     buttons.append((shop.button('‹ Orqaga','manage:0'),))
-    return shop.send(shop.admin,'🤖 AI tavsiyalari · '+cj_ai.SEASONS[cj_ai.season(shop)][0]+'\n'+('Mahsulotni tanlang, rang va o‘lchamni tekshiring.' if rows else 'Hozir tasdiqlashga tayyor tavsiya yo‘q. /cjauto orqali import holatini tekshiring.'),reply_markup=shop.keys(*buttons))
+    return shop.send(shop.admin,'🤖 AI tavsiyalari · '+cj_ai.SEASONS[cj_ai.season(shop)][0]+'\n'+(f'40% komplekt / 60% alohida maqsad. Hozir {len(looks)} ta komplekt, {min(6,len(rows))} ta alohida taklif. Yetarli mos variant bo‘lmasa, to‘plam majburan tuzilmaydi.\nMahsulotni tanlang, rang va o‘lchamni tekshiring.' if rows else 'Hozir tasdiqlashga tayyor tavsiya yo‘q. /cjauto orqali import holatini tekshiring.'),reply_markup=shop.keys(*buttons))
 
 def view(shop,ident,page=0):
     item=get_token(shop,ident,'product'); d=candidate(shop,item['pid'])
@@ -173,6 +178,9 @@ def callback(shop,action,ident,extras,source):
     try:
         if action=='cjview': return view(shop,ident,int(extras[0]) if extras else 0)
         if extras: return
+        if action in ('cjlook','cjlookok'):
+            import cj_bundle
+            return cj_bundle.quote(shop,ident,client) if action=='cjlook' else cj_bundle.approve(shop,ident,source,client)
         if action=='cjvariant': return quote(shop,ident,client)
         if action=='cjapprove': return approve(shop,ident,source,client)
         if action=='cjsave':

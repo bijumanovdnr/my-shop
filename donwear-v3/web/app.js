@@ -116,12 +116,13 @@ function select(p) {
   by("share").hidden = !config.bot;
   by("product-title").textContent = p.title;
   by("product-price").textContent = money(p.price);
-  by("old-price").hidden=!(p.old_price>p.price); by("old-price").textContent=p.old_price>p.price?"Oldingi narx: "+money(p.old_price):"";
+  by("old-price").hidden=!(p.old_price>p.price); by("old-price").textContent=p.old_price>p.price?(p.category==="look"?"Donalab: ":"Oldingi narx: ")+money(p.old_price):"";
   by("product-description").textContent = p.description || "";
   by("product-description").hidden = !p.description;
   [[by("size"), p.sizes], [by("color"), p.colors]].forEach(([node, options]) => {
     node.replaceChildren(...options.map((v, i) => { const opt = make("option", v); opt.value = i; return opt; }));
   });
+  by("usual-size").closest(".size-assist").hidden=p.category==="look";
   by("usual-size").replaceChildren(new Option("Tanlang",""),...Array.from(new Set([...p.sizes,"XS","S","M","L","XL","XXL"])).map(v=>new Option(v,v)));
   by("size-advice").textContent="O‘lchamlar modelga qarab farq qiladi. Do‘kondan aniq jadval so‘rang.";
   open("product-dialog");
@@ -217,6 +218,11 @@ async function load() {
     if (!response.ok) throw Error("catalog");
     config = await response.json();
     if (!Array.isArray(config.products)) throw Error("catalog");
+    const seasons={winter:["QISH","Qorli tog‘larda qishki klassik liboslar"],spring:["BAHOR","Sakura bog‘ida bahorgi liboslar"],summer:["YOZ","Dengiz bo‘yida yozgi liboslar"],autumn:["KUZ","Oltin barglar orasida kuzgi liboslar"]};
+    const sk=Object.hasOwn(seasons,config.season)?config.season:"winter";
+    by("season-cover").src="/season/"+sk+".jpg";
+    by("season-cover").alt=seasons[sk][1];
+    by("season-label").textContent="DON WEAR · "+seasons[sk][0];
     products = config.products.filter(p => isId(p.id));
     cart = cart.filter(c => { const p = find(c.id); return p && p.sizes[c.size] && p.colors[c.color]; });
     favorites = new Set([...favorites].filter(id => find(id)));

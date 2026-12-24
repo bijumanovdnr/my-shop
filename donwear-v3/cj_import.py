@@ -164,8 +164,11 @@ def batch(store, client, now):
     tariff = json.loads(store.setting("cj:tariff","{}"))
     collected = {}
     reviewed = 0
-    for term,group in terms:
-        for item in client.search(term.strip())[:3]:
+    hits=[(group,client.search(term.strip())[:3]) for term,group in terms]
+    for index in range(3):
+        for group,items in hits:
+            if index >= len(items): continue
+            item=items[index]
             pid = str(item["id"])
             if pid in collected:
                 continue
@@ -187,7 +190,14 @@ def batch(store, client, now):
         raise CJError("CJ kiyim qidiruvida natija yo‘q.")
     if cj_ai.season(store)!=selected or cj_ai.audience(store)!=audience:
         return  # admin changed season during the import; do not show stale results
-    store.set_setting("cj:batch",json.dumps({"season":selected,"audience":audience,"time":now,"fx":fx,"products":collected,"reviewed":reviewed}))
+    previous=json.loads(store.setting("cj:batch","{}"))
+    if previous.get("season")==selected and previous.get("audience","men")==audience:
+        for pid in previous.get("products",{}):
+            if pid in collected or len(collected)>=36: continue
+            d=json.loads(store.setting("cj:draft:"+pid,"{}"))
+            if d.get("updated",0)>now-86400 and d.get("season")==selected and cj_ai.matches(d,store):
+                collected[pid]=len(d.get("variants",[]))
+    store.set_setting("cj:batch",json.dumps({"season":selected,"audience":audience,"time":now,"fx":fx,"tariff":tariff,"products":collected,"reviewed":reviewed}))
     store.set_setting("cj:next",now+6*3600)
     LOG.info("CJ batch OK products=%s variants=%s exchange=%s priced=%s",
              len(collected),sum(collected.values()),bool(fx),bool(tariff and fx))
@@ -232,8 +242,28 @@ def startup_probe(db_url, api=None, admin=None):
             db.close()
         time.sleep(900)
 
+def set_margin(shop,arg):
+    """Owner-selected markup on total landed estimate, not revenue margin."""
+    config=json.loads(shop.setting("cj:tariff","{}"))
+    if not arg:
+        current=config.get("margin",shop.setting("cj:margin",""))
+        return shop.send(shop.admin,"Ustama: "+(str(current)+"%" if current else "belgilanmagan")+"\nUstamaga qancha foiz qo‘yasiz? Masalan: 30 (yoki /cjmargin 30). Narx = tannarx × (1 + ustama/100).",reply_markup=shop.keys((shop.button("‹ Orqaga","manage:0"),)))
+    if not re.fullmatch(r"[0-9]{1,3}(?:[.,][0-9]{1,2})?%?",arg.strip()):
+        raise CJError("Foizni raqam bilan kiriting: masalan, 30.")
+    value=number(arg.strip().rstrip("%").replace(",","."))
+    if value>500: raise CJError("Ustama 0–500% oralig‘ida bo‘lsin.")
+    margin=str(value)
+    with shop.db:
+        shop.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("cj:margin",margin))
+        if config:
+            config["margin"]=margin
+            shop.db.execute("UPDATE settings SET value=? WHERE key='cj:tariff'",(json.dumps(config),))
+        shop.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("cj:next","0"))
+    return shop.send(shop.admin,"✅ Ustama "+margin+"% saqlandi. "+("Yangi tasdiqlanadigan mahsulotlarda hisoblanadi." if config else "Kargo tarifi va Xitoy ichki xarajati ham tasdiqlanishi kerak.")+" Avvalgi e’lon narxlari o‘zgarmadi.")
+
 def auto_settings(shop,arg):
     import cj_ai
+    if arg.startswith("margin "): return set_margin(shop,arg[7:])
     if arg.startswith("audience "):
         a=arg.split()[1] if len(arg.split())==2 else ""
         if a not in cj_ai.AUDIENCES: raise CJError("/cjauto audience men | women | both")
@@ -266,13 +296,14 @@ def auto_settings(shop,arg):
         _,cargo,domestic,margin=parts
         price_usz(1,500,domestic,cargo,12000,margin)
         shop.set_setting("cj:tariff",json.dumps(dict(cargo=cargo,domestic=domestic,margin=margin)))
+        shop.set_setting("cj:margin",margin)
         shop.set_setting("cj:next",0)
     report=json.loads(shop.setting("cj:batch","{}"))
     selected=cj_ai.season(shop)
     lines=["CJ avtomatik import · "+shop.setting("cj:enabled","on"),"Mavsum: "+cj_ai.SEASONS[selected][0],"Kimlar uchun: "+cj_ai.AUDIENCES[cj_ai.audience(shop)],
            "AI: "+(shop.setting("cj:ai:enabled","on")+" · "+shop.setting("cj:ai:status","sinov kutilmoqda") if cj_ai.configured() else "kalit kiritilmagan"),
            "Ombor: "+("tasdiqlangan" if shop.setting("cj:warehouse")=="ok" else "tasdiqlanmagan"),
-           "Kurs: "+(report.get("fx") or "olinmadi"),"Har 6 soatda, server ishlaganda. Faqat qoralama."]
+           "Ustama: "+str(json.loads(shop.setting("cj:tariff","{}")).get("margin",shop.setting("cj:margin","belgilanmagan")))+"%","Kurs: "+(report.get("fx") or "olinmadi"),"Har 6 soatda, server ishlaganda. Faqat qoralama."]
     if report.get("season")!=selected or report.get("audience","men")!=cj_ai.audience(shop):
         lines.append("Tanlangan mavsum bo‘yicha yangi saralash kutilmoqda.")
         report={}
@@ -281,7 +312,12 @@ def auto_settings(shop,arg):
     for pid,data in sorted(drafts,key=lambda pair:pair[1].get("ai",{}).get("score",-1),reverse=True):
         variants=data.get("variants",[])
         if variants:
-            prices=[v["estimate"] for v in variants if "estimate" in v]
+            prices=[]
+            config=json.loads(shop.setting("cj:tariff","{}"))
+            if config and report.get("fx"):
+                for v in variants:
+                    try: prices.append(price_usz(v["usd"],v["grams"],config["domestic"],config["cargo"],report["fx"],config["margin"]))
+                    except (CJError,KeyError): continue
             ai=data.get("ai",{})
             if shop.setting("cj:rejected:"+pid) or data.get("season")!=selected or not cj_ai.matches(data,shop) or not ai or ai.get("score",0)<70 or ai.get("fingerprint")!=cj_ai.fingerprint(data):
                 omitted+=1
