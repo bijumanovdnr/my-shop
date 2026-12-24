@@ -41,7 +41,9 @@ class CJTests(unittest.TestCase):
                 return {"photo":[{"file_id":"fakephoto"}]}
             return original(method,**params)
         self.api.call=call
-        with patch.object(self.client,"request",return_value=self.data):
+        self.shop.set_setting('cj:warehouse','ok')
+        self.shop.set_setting('cj:tariff','{"domestic":"2","cargo":"8","margin":"25"}')
+        with patch("cj_import.usd_rate",return_value="12500"), patch.object(self.client,"request",return_value=self.data):
             for _ in range(2):
                 self.shop.admin_command("/cjpublish","P1 | V1 | Qora hudi | ustki | M | Qora | 12500 | 8 | 2 | 25",{},99)
         rows=self.db.execute("SELECT * FROM products").fetchall()
