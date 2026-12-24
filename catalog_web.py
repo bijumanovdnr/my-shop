@@ -115,7 +115,7 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
                         row = db.execute("SELECT photo, (SELECT value FROM settings WHERE key='gallery:' || CAST(products.id AS TEXT)) AS gallery FROM products WHERE id=? AND active=1",
                                          (int(m[1]),)).fetchone()
                     else:
-                        rows = db.execute("SELECT id,title,price,sizes,colors,category,photo, (SELECT value FROM settings WHERE key='gallery:' || CAST(products.id AS TEXT)) AS gallery FROM products "
+                        rows = db.execute("SELECT id,title,price,sizes,colors,category,photo, (SELECT value FROM settings WHERE key='description:' || CAST(products.id AS TEXT)) AS description, (SELECT value FROM settings WHERE key='gallery:' || CAST(products.id AS TEXT)) AS gallery FROM products "
                                           "WHERE active=1 ORDER BY id DESC").fetchall()
             except sqlite3.Error:
                 return self.reply(503, b"{}", "application/json")
@@ -128,6 +128,7 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
                        "demo": not bool(username), "trial": bool(trial),
                        "products": [{"id": str(p["id"]), "title": p["title"], "price": p["price"],
                                      "sizes": json.loads(p["sizes"]), "colors": json.loads(p["colors"]),
+                                     "description": p["description"] or "",
                                      "gallery": [f"/photo/{p['id']}/{n+1}" for n,_ in enumerate(json.loads(p["gallery"] or "[]"))] if api else [],
                                      "category": p["category"], "photo": f"/photo/{p['id']}" if p["photo"] and api else None}
                                     for p in rows]}
@@ -137,3 +138,4 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
         daemon_threads = True
 
     return Server((host, port), Handler)
+
