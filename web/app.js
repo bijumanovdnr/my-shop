@@ -4,13 +4,14 @@ const doc = document;
 const tg = window.Telegram?.WebApp;
 tg?.ready?.();
 const STORE = "donwear.store.v3.";
-const read = (key, fallback) => { try { return JSON.parse(localStorage.getItem(STORE + key)) ?? fallback; } catch { return fallback; } };
-const store = (key, value) => { try { localStorage.setItem(STORE + key, JSON.stringify(value)); } catch {} };
+let scope="guest";
+let identity=null;
+const scoped = key => STORE + (key === "sound" ? key : scope + "." + key);
+const read = (key, fallback) => { try { return JSON.parse(localStorage.getItem(scoped(key))) ?? fallback; } catch { return fallback; } };
+const store = (key, value) => { try { localStorage.setItem(scoped(key), JSON.stringify(value)); } catch {} };
 const isId = id => typeof id === "string" && /^[1-9][0-9]{0,17}$/.test(id);
-let favorites = new Set((Array.isArray(read("favorites", [])) ? read("favorites", []) : []).filter(isId));
-let cart = (Array.isArray(read("cart", [])) ? read("cart", []) : []).filter(x =>
-  x && isId(x.id) && Number.isInteger(x.size) && x.size >= 0 && x.size <= 9 &&
-  Number.isInteger(x.color) && x.color >= 0 && x.color <= 9 && Number.isInteger(x.qty) && x.qty >= 1 && x.qty <= 5).slice(0, 4);
+let favorites = new Set();
+let cart = [];
 let products = [], config = {}, category = "all", selected = null, loaded = false, toastTimer;
 const money = v => String(v).replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " so‘m";
 function make(tag, text, cls) {
@@ -45,10 +46,9 @@ function open(id) {
   for (const d of doc.querySelectorAll("dialog[open]")) if (d !== target) d.close();
   if (!target.open) target.showModal();
 }
-let seen = read("seen", []);
-if (!Array.isArray(seen)) seen = [];
+let seen = [];
 function filters() {
-  const all = [["all", "Barchasi"], ["new","Yangi kelganlar"],["seen","Ko‘rilganlar"],...Object.entries(config.categories ?? {})];
+  const all = [["all", "Barchasi"], ["new","Yangi kelganlar"],["recommended","Siz uchun"],["seen","Ko‘rilganlar"],...Object.entries(config.categories ?? {})];
   by("filters").replaceChildren(...all.map(([key, label]) => {
     const b = button(label, "quiet", () => { category = key;
       for (const el of by("filters").children) el.setAttribute("aria-pressed",String(el===b));
@@ -75,17 +75,22 @@ function productView(p) {
   fav.setAttribute("aria-label", p.title + " · sevimlilarga");
   pic.append(img, fav);
   const info = make("div", undefined, "card-body");
-  info.append(make("h3", p.title), make("p", money(p.price), "price"),
+  info.append(make("h3", p.title), make("p", money(p.price), "price"));
+  if (p.old_price>p.price) info.append(make("s",money(p.old_price),"muted"));
+  info.append(
     make("p", p.sizes.join(" · "), "muted"), button("Variant tanlash", "primary", () => select(p)));
   card.append(pic, info); return card;
 }
 function render() {
   if (!loaded) return;
   const q = by("search").value.trim().toLocaleLowerCase("uz");
-  const pool = category==="seen" ? seen.map(find).filter(Boolean) :
+  const preferred=new Set([...favorites,...seen].map(find).filter(Boolean).map(p=>p.category));
+  const pool = category==="recommended" ? products.filter(p=>!favorites.has(p.id) && (!preferred.size || preferred.has(p.category))) : category==="seen" ? seen.map(find).filter(Boolean) :
     category==="new" ? products.slice(0,8) : products.filter(p => category==="all" || p.category===category);
   const visible = pool.filter(p =>
     [p.title, config.categories?.[p.category] || "", ...p.colors, ...p.sizes].join(" ").toLocaleLowerCase("uz").includes(q));
+  if (by("sort").value==="low") visible.sort((a,b)=>a.price-b.price);
+  if (by("sort").value==="high") visible.sort((a,b)=>b.price-a.price);
   by("catalog-state").textContent = visible.length ? visible.length + " ta mahsulot" :
     category==="seen" && !pool.length ? "Ko‘rgan liboslaringiz shu yerda saqlanadi." : products.length ? "Bu qidiruvda mahsulot topilmadi." : "Yangi liboslar tez orada. Yangiliklarni Telegram kanalimizda kuzating.";
   by("grid").replaceChildren(...visible.map(productView));
@@ -111,11 +116,14 @@ function select(p) {
   by("share").hidden = !config.bot;
   by("product-title").textContent = p.title;
   by("product-price").textContent = money(p.price);
+  by("old-price").hidden=!(p.old_price>p.price); by("old-price").textContent=p.old_price>p.price?"Oldingi narx: "+money(p.old_price):"";
   by("product-description").textContent = p.description || "";
   by("product-description").hidden = !p.description;
   [[by("size"), p.sizes], [by("color"), p.colors]].forEach(([node, options]) => {
     node.replaceChildren(...options.map((v, i) => { const opt = make("option", v); opt.value = i; return opt; }));
   });
+  by("usual-size").replaceChildren(new Option("Tanlang",""),...Array.from(new Set([...p.sizes,"XS","S","M","L","XL","XXL"])).map(v=>new Option(v,v)));
+  by("size-advice").textContent="O‘lchamlar modelga qarab farq qiladi. Do‘kondan aniq jadval so‘rang.";
   open("product-dialog");
   gallery.scrollLeft=0; gallery.onscroll();
   by("product-dialog").scrollTop=0;
@@ -194,6 +202,12 @@ for (const d of doc.querySelectorAll("dialog")) {
 by("size-open").addEventListener("click", () => open("size-dialog"));
 let renderFrame;
 by("search").addEventListener("input",()=>{cancelAnimationFrame(renderFrame); renderFrame=requestAnimationFrame(render);});
+by("sort").addEventListener("change",render);
+by("usual-size").onchange=()=>{
+  if(!selected)return;const value=by("usual-size").value;const index=selected.sizes.indexOf(value);
+  if(index>=0){by("size").value=String(index);by("size-advice").textContent=value+" mavjud. Bu tanlov, moslik kafolati emas; aniq o‘lcham jadvalini tekshiring.";}
+  else by("size-advice").textContent=value?"Bu o‘lcham mavjud emas. Taxminiy almashtirish tavsiya qilinmaydi.":"Odatdagi o‘lchamingizni tanlang." ;
+};
 by("search-form").addEventListener("submit", e => e.preventDefault());
 by("load-again").addEventListener("click", load);
 async function load() {
@@ -217,8 +231,52 @@ async function load() {
     by("load-again").hidden = false;
   } finally { by("skeleton").hidden = true; }
 }
-persist();
-load();
+async function getProfile() {
+  if (!tg?.initData) return null;
+  try {
+    const res=await fetch("/api/me",{cache:"no-store",credentials:"omit",headers:{Authorization:"tma "+tg.initData}});
+    if (!res.ok) return null;
+    const data=await res.json();
+    return isId(data.user?.id) && Array.isArray(data.orders) ? data : null;
+  } catch { return null; }
+}
+const statusText={yangi:"Ko‘rib chiqilmoqda",qabul:"Tasdiqlandi",yolda:"Yo‘lda",tayyor:"Olib ketishga tayyor",yetkazildi:"Yetkazildi",bekor:"Bekor qilindi"};
+function renderProfile(data){
+  const node=by("profile-body");
+  if(!data){node.replaceChildren(make("p","Profilni ochish uchun Telegram’da DON WEAR botidan Do‘kon saytini qayta oching.","muted"));return;}
+  const head=make("div",undefined,"profile-card"), avatar=make("span",data.user.name.slice(0,1).toUpperCase(),"profile-avatar");
+  const name=make("div");name.append(make("strong",data.user.name),make("p",data.user.username?"@"+data.user.username:"Telegram orqali tasdiqlangan","muted"));
+  head.append(avatar,name);
+  node.replaceChildren(head,make("p","✓ Telegram profilingiz tasdiqlandi","muted"),make("h3","Bonus ballari: "+data.points),make("p",data.points_note,"muted"),make("h3","Buyurtmalarim"));
+  if(!data.orders.length) node.append(make("p","Hali buyurtma yo‘q.","muted"));
+  for(const o of data.orders){
+    const row=make("div",undefined,"order-card");row.append(make("strong",o.title),make("p","#"+o.id+" · "+o.size+" / "+o.color+" × "+o.quantity,"muted"),make("p",money(o.price*o.quantity)),make("span",statusText[o.status]||"Holat tekshirilmoqda","order-status"));node.append(row);
+  }
+}
+let opening=false;
+async function profileView(){
+  if(opening)return;opening=true;
+  by("profile-body").replaceChildren(make("p","Yangilanmoqda…","muted"));
+  const data=await getProfile();
+  if(data?.user.id!==identity?.user.id){renderProfile(null);opening=false;return;}
+  renderProfile(data);opening=false;
+}
+by("profile-open").onclick=()=>{open("profile-dialog");profileView();};
+by("profile-refresh").onclick=profileView;
+async function start(){
+  identity=await getProfile();
+  if(identity){
+    scope="tg."+identity.user.id;
+    by("profile-initial").textContent=identity.user.name.slice(0,1).toUpperCase();
+    by("profile-initial").hidden=false;
+  }
+  const f=read("favorites",[]),c=read("cart",[]);
+  favorites=new Set((Array.isArray(f)?f:[]).filter(isId));
+  cart=(Array.isArray(c)?c:[]).filter(x=>x&&isId(x.id)&&Number.isInteger(x.size)&&x.size>=0&&x.size<=9&&Number.isInteger(x.color)&&x.color>=0&&x.color<=9&&Number.isInteger(x.qty)&&x.qty>=1&&x.qty<=5).slice(0,4);
+  seen=read("seen",[]);if(!Array.isArray(seen))seen=[];
+  persist();await load();
+}
+start();
 
 const dial = by("orbit"), tabs = Array.from(dial.children);
 let current = 1, audio, audible = read("sound", true), startX;

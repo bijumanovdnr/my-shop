@@ -9,6 +9,7 @@ import sys
 import threading
 import web_orders
 import cj_import
+import customer_profile
 from storage import Postgres
 from catalog_web import make_http, CATEGORIES
 from urllib.parse import urlsplit
@@ -19,9 +20,9 @@ from pathlib import Path
 
 LOG = logging.getLogger("donwear")
 STATUSES = {"yangi": "Yangi", "qabul": "Tasdiqlandi", "yolda": "Yo‘lda",
-            "tayyor": "Yetkazishga tayyor", "bekor": "Bekor qilindi"}
+            "tayyor": "Yetkazishga tayyor", "yetkazildi": "Yetkazildi", "bekor": "Bekor qilindi"}
 NEXT = {"yangi": {"qabul", "bekor"}, "qabul": {"yolda", "bekor"},
-        "yolda": {"tayyor", "bekor"}, "tayyor": set(), "bekor": set()}
+        "yolda": {"tayyor", "bekor"}, "tayyor": {"yetkazildi"}, "yetkazildi": set(), "bekor": set()}
 
 
 CUSTOMER_COMMANDS = [
@@ -36,8 +37,11 @@ CUSTOMER_COMMANDS = [
 ]
 ADMIN_COMMANDS = [
     ("price", "Narxni yangilash"),
+    ("sale", "Chegirma: mahsulot ID va yangi narx"),
     ("panel", "Admin boshqaruv paneli"),
     ("add", "Yangi mahsulot qo‘shish"),
+    ("stats", "Savdo, xarajat va mashhur mahsulotlar"),
+    ("cost", "Buyurtmaning haqiqiy xarajatini kiritish"),
     ("orders", "Barcha buyurtmalarni ko‘rish"),
     ("status", "Buyurtma holatini yangilash"),
     ("hide", "Mahsulotni katalogdan yashirish"),
@@ -174,9 +178,7 @@ class Shop:
 
     def main_menu(self, uid):
         top = {"text": "🛍 Do‘kon sayti"}
-        if self.public_url:
-            top["web_app"] = {"url": self.public_url}
-        else:
+        if not self.public_url:
             top = {"text": "🛍 Katalog"}
         rows = [[top], [{"text": "🛍 Katalog"}, {"text": "📦 Buyurtmalarim"}],
                 [{"text": "ℹ️ Yordam"}]]
@@ -305,8 +307,11 @@ class Shop:
         num = int(value)
         if uid == self.admin and action == "manage":
             self.panel_step = None
-            cmds = {0:"/panel", 2:"/orders", 3:"/posts", 8:"/cjseason", 9:"/adminhelp", 14:"/cjreview",15:"/cjauto"}
+            cmds = {0:"/panel", 2:"/orders", 3:"/posts", 8:"/cjseason", 9:"/adminhelp", 14:"/cjreview",15:"/cjauto",16:"/stats"}
             seasons={10:"qish",11:"bahor",12:"yoz",13:"kuz"}
+            if num == 17:
+                import cj_approval
+                return cj_approval.group_view(self)
             if num in seasons:
                 return self.admin_command("/cjauto",seasons[num],{},update["update_id"])
             if num in cmds:
@@ -315,13 +320,13 @@ class Shop:
                 1: "Rasm izohiga yoki xabarga 5 qator yozing. Saqlanganda kanalga ham chiqishi mumkin.\n\nKlassik ko‘ylak\n250000\nM,L,XL\nQora,Oq\nustki\n\nToifalar: ustki, pastki, oyoq, look, boshqa.",
                 4: "Mahsulot raqami va yangi narxini kiriting. Masalan, 12 180000",
                 5: "Qo‘shimcha rasmni yuboring. Rasm izohiga faqat mahsulot raqamini yozing.",
-                6: "Buyurtma raqami va holatini yozing. Masalan, 12 qabul. Holatlar: qabul, yolda, tayyor, bekor.",
+                6: "Buyurtma raqami va holatini yozing. Masalan, 12 qabul. Holatlar: qabul, yolda, tayyor, yetkazildi, bekor.",
                 7: "Yashiriladigan mahsulot raqamini yuboring. Kanal posti saqlanadi."}
             if num in prompts:
                 self.panel_step = num
                 return self.send(uid,prompts[num],reply_markup=self.keys((self.button("‹ Orqaga","manage:0"),)))
             return
-        if action in ("cjview", "cjvariant", "cjapprove", "cjreject", "cjcancel"):
+        if action in ("cjview", "cjvariant", "cjapprove", "cjreject", "cjcancel", "cjsave", "cjgroup", "cjclear"):
             if uid != self.admin: return
             import cj_approval
             return cj_approval.callback(self,action,num,extras,update["update_id"])
@@ -372,9 +377,9 @@ class Shop:
             if ref and not self.forward_request(uid, f"#{ref} {p['title']} · {draft['size']}/{draft['color']} · {self.money(p['price'])}"):
                 return
             with self.db:
-                cur = self.db.execute("INSERT INTO orders(id,uid,product,title,price,size,color,nonce)"
-                    " VALUES(?,?,?,?,?,?,?,?) RETURNING id", (ref, uid, p["id"], p["title"], p["price"],
-                    draft["size"], draft["color"], num))
+                cur = self.db.execute("INSERT INTO orders(id,uid,product,title,price,size,color,nonce,created)"
+                    " VALUES(?,?,?,?,?,?,?,?,?) RETURNING id", (ref, uid, p["id"], p["title"], p["price"],
+                    draft["size"], draft["color"], num,int(time.time())))
                 oid = cur.fetchone()["id"]
                 self.db.execute("DELETE FROM drafts WHERE uid=?", (uid,))
             if not self.relay:
@@ -408,6 +413,8 @@ class Shop:
         return chat["id"]
 
     def admin_command(self, cmd, arg, msg, source):
+        if cmd == "/stats": return customer_profile.stats(self)
+        if cmd == "/cost": return customer_profile.set_cost(self,arg)
         if cmd == "/cjreview":
             import cj_approval
             return cj_approval.list_reviews(self)
@@ -427,11 +434,13 @@ class Shop:
                 self.send(int(target), "🤍 DON WEAR · " + body[:2000])
                 return self.send(self.admin,"Javob yuborildi.")
             return self.send(self.admin,"/reply TelegramID javob")
-        if cmd == "/price":
+        if cmd in ("/price","/sale"):
             match = re.fullmatch(r"([1-9][0-9]{0,17}) ([1-9][0-9]{0,8})",arg)
             row = self.product(int(match[1])) if match else None
             if not row:
-                return self.send(self.admin,"/price mahsulotID yangi_narx")
+                return self.send(self.admin,cmd+" mahsulotID yangi_narx")
+            if cmd=="/sale" and int(match[2])>=row["price"]:
+                return self.send(self.admin,"Chegirma narxi joriy narxdan past bo‘lishi kerak.")
             if row["post_id"]:
                 if not self.sync:
                     return self.send(self.admin,"Kanalga ulanishni tekshiring.")
@@ -445,6 +454,9 @@ class Shop:
             with self.db:
                 self.db.execute("UPDATE products SET price=? WHERE id=?", (int(match[2]),row["id"]))
                 self.db.execute("DELETE FROM drafts WHERE product=?", (row["id"],))
+                key="sale:"+str(row["id"])
+                if cmd=="/sale": self.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(key,str(row["price"])))
+                else: self.db.execute("DELETE FROM settings WHERE key=?",(key,))
             return self.send(self.admin,"Narx yangilandi.")
         if cmd == "/panel":
             self.panel_step = None
@@ -458,7 +470,7 @@ class Shop:
                 (key("🛍 Mahsulotlar",3),key("📷 Rasm qo‘shish",5)),
                 (key("Narxni o‘zgartirish",4),key("Yashirish",7)),
                 (key("🗓 Mavsum tanlash",8),key("🤖 AI tavsiyalar",14)),
-                (key("⚙️ CJ sozlamalari",15),),
+                (key("⚙️ CJ sozlamalari",15),key("📊 Hisobot",16)),
                 (key("📖 Buyruqlar izohi",9),)))
         if cmd == "/photo":
             if not msg.get("photo") or not re.fullmatch(r"[1-9][0-9]{0,17}",arg) or not self.product(int(arg)):
@@ -556,15 +568,15 @@ class Shop:
                                       (target, arg))
             return self.send(self.admin, "Yangilandi." if cur.rowcount else "Tekshiriladigan post topilmadi.")
         if cmd == "/status":
-            match = re.fullmatch(r"([0-9]{1,18}) (qabul|yolda|tayyor|bekor)", arg)
+            match = re.fullmatch(r"([0-9]{1,18}) (qabul|yolda|tayyor|yetkazildi|bekor)", arg)
             if not match:
-                return self.send(self.admin, "Ishlatish: /status 12 qabul (yoki yolda, tayyor, bekor)")
+                return self.send(self.admin, "Ishlatish: /status 12 qabul (yoki yolda, tayyor, yetkazildi, bekor)")
             oid, status = match.groups()
             row = self.db.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
             if not row or status not in NEXT[row["status"]]:
                 return self.send(self.admin, "Buyurtma topilmadi yoki bu holatga o‘tib bo‘lmaydi.")
             with self.db:
-                self.db.execute("UPDATE orders SET status=? WHERE id=?", (status, oid))
+                self.db.execute("UPDATE orders SET status=?,completed=? WHERE id=?", (status,int(time.time()) if status=="yetkazildi" else 0,oid))
             try:
                 self.send(row["uid"], f"Buyurtma #{oid}: {STATUSES[status]}.")
             except TelegramError:
@@ -673,7 +685,7 @@ class Shop:
                 return self.send(uid, "Onlayn sayt hali ulanmagan. /catalog orqali katalogni ko‘rishingiz mumkin.")
             return self.send(uid, "🛍 DON WEAR · Onlayn do‘kon\n\nSizga yoqqan libosni topishingizni tilaymiz. "
                              "Pastdagi «Do‘kon sayti» tugmasi orqali katalogni oching. 🤍",
-                             reply_markup=self.main_menu(uid))
+                             reply_markup=self.keys(({"text":"🛍 Do‘konni ochish","web_app":{"url":self.public_url}},)))
         if cmd == "/start" and re.fullmatch(r"p_[0-9]{1,18}", arg):
             p = self.product(int(arg[2:]))
             return self.card(uid, p) if p else self.send(uid, "Bu mahsulot hozir mavjud emas. /catalog")
@@ -789,7 +801,7 @@ def main():
         if port:
             host = "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1"
             public_channel = channel if channel.startswith("@") else None
-            server = make_http(path, host, int(port), me["username"], public_channel, api, trial=trial, database_url=url)
+            server = make_http(path, host, int(port), me["username"], public_channel, api, trial=trial, database_url=url, bot_token=token)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             LOG.info("Storefront listening on %s:%s.", host, port)
         shop.relay = bool(url) or trial and os.environ.get("DONWEAR_RELAY") == "1"

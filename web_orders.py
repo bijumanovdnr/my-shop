@@ -12,6 +12,9 @@ def migrate(db):
         o = {r[1] for r in db.execute("PRAGMA table_info(orders)")}
         if "quantity" not in o:
             db.execute("ALTER TABLE orders ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1")
+        for name, definition in (("created","INTEGER NOT NULL DEFAULT 0"),("completed","INTEGER NOT NULL DEFAULT 0"),("actual_cost","INTEGER")):
+            if name not in o: db.execute("ALTER TABLE orders ADD COLUMN "+name+" "+definition)
+        db.execute("CREATE INDEX IF NOT EXISTS orders_uid_id ON orders(uid,id)")
         db.execute("CREATE TABLE IF NOT EXISTS web_drafts(uid INTEGER PRIMARY KEY,"
                    "nonce INTEGER NOT NULL, items TEXT NOT NULL, created INTEGER NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS web_receipts(uid INTEGER NOT NULL,"
@@ -99,9 +102,9 @@ def confirm(shop, uid, nonce, cancel=False):
     with shop.db:
         for pos, i in enumerate(items, 1):
             # v2 single-order nonces are positive Telegram update IDs.
-            cur = shop.db.execute("INSERT INTO orders(id,uid,product,title,price,size,color,nonce,quantity)"
-                 " VALUES(?,?,?,?,?,?,?,?,?) RETURNING id", (nonce*10+pos if shop.relay else None,uid, i["id"], i["title"], i["price"],
-                 i["size"], i["color"], -(nonce * 10 + pos), i["quantity"]))
+            cur = shop.db.execute("INSERT INTO orders(id,uid,product,title,price,size,color,nonce,quantity,created)"
+                 " VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING id", (nonce*10+pos if shop.relay else None,uid, i["id"], i["title"], i["price"],
+                 i["size"], i["color"], -(nonce * 10 + pos), i["quantity"],int(time.time())))
             received.append(f"#{cur.fetchone()['id']}")
         ids = ", ".join(received)
         shop.db.execute("INSERT INTO web_receipts VALUES(?,?,?)", (uid, nonce, ids))

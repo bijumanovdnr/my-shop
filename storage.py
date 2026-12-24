@@ -13,7 +13,11 @@ CREATE TABLE IF NOT EXISTS orders (
  id BIGSERIAL PRIMARY KEY, uid BIGINT NOT NULL, product BIGINT NOT NULL,
  title TEXT NOT NULL, price BIGINT NOT NULL, size TEXT NOT NULL, color TEXT NOT NULL,
  status TEXT NOT NULL DEFAULT 'yangi', nonce BIGINT NOT NULL,
- quantity INTEGER NOT NULL DEFAULT 1, UNIQUE(uid, nonce));
+ quantity INTEGER NOT NULL DEFAULT 1, created BIGINT NOT NULL DEFAULT 0, completed BIGINT NOT NULL DEFAULT 0, actual_cost BIGINT, UNIQUE(uid, nonce));
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS created BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS completed BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS actual_cost BIGINT;
+CREATE INDEX IF NOT EXISTS orders_uid_id ON orders(uid,id);
 CREATE TABLE IF NOT EXISTS drafts (
  uid BIGINT PRIMARY KEY, product BIGINT NOT NULL, step TEXT NOT NULL,
  size TEXT, color TEXT, nonce BIGINT NOT NULL);
@@ -80,3 +84,4 @@ def catalog_reader(uri, url):
             yield db
         finally:
             db.close()
+

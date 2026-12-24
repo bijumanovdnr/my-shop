@@ -79,3 +79,15 @@ class ApprovalTests(unittest.TestCase):
         self.assertIn('tayyor tavsiya yo‘q',self.api.actions[-1][1]['text'])
         self.assertEqual(self.count(),0)
 
+    def test_group_explicit_confirmation(self):
+        v=self.select_variant()
+        with patch('cj_import.usd_rate',return_value='12500'):
+            self.click(1,v)
+            self.click(1,self.button(1,0))
+            group=self.button()
+            self.assertEqual(self.count(),0)
+            self.click(2,group)
+            self.assertEqual(self.count(),0)
+            self.click(1,group)
+            self.click(1,group)
+        self.assertEqual(self.count(),1)

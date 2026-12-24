@@ -1,5 +1,6 @@
 """Read-only public storefront. All orders are confirmed inside Telegram."""
 import json
+import customer_profile
 import base64
 import logging
 import re
@@ -25,7 +26,7 @@ CSP = ("default-src 'self'; script-src 'self' https://telegram.org; "
 LOG = logging.getLogger("donwear")
 
 
-def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, api=None, trial=False, database_url=None):
+def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, api=None, trial=False, database_url=None, bot_token=None):
     assets = {route: ((WEB / name).read_bytes(), mime) for route, (name, mime) in ASSETS.items()}
     assets["/cover.webp"] = (base64.b64decode((WEB / "cover.b64").read_bytes()), "image/webp")
     db_uri = Path(path).resolve().as_uri() + "?mode=ro"
@@ -97,6 +98,19 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
             route = urlsplit(self.path).path
             if route in assets:
                 return self.reply(200, *assets[route], cache="public, max-age=86400" if route == "/cover.webp" else "no-store")
+            if route == "/api/me":
+                try:
+                    auth=self.headers.get("Authorization","")
+                    if not auth.startswith("tma "): raise ValueError("auth")
+                    user=customer_profile.verify(auth[4:],bot_token)
+                except (ValueError,TypeError,OverflowError):
+                    return self.reply(401,b'{"error":"telegram_auth_required"}',"application/json")
+                try:
+                    with catalog_reader(db_uri,database_url) as db:
+                        payload=customer_profile.profile(db,user)
+                except sqlite3.Error:
+                    return self.reply(503,b'{}',"application/json")
+                return self.reply(200,json.dumps(payload,ensure_ascii=False).encode(),"application/json; charset=utf-8")
             if route == "/healthz" and database_url:
                 return self.reply(200, b"ok", "text/plain")
             if route == "/healthz":
@@ -115,7 +129,7 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
                         row = db.execute("SELECT photo, (SELECT value FROM settings WHERE key='gallery:' || CAST(products.id AS TEXT)) AS gallery FROM products WHERE id=? AND active=1",
                                          (int(m[1]),)).fetchone()
                     else:
-                        rows = db.execute("SELECT id,title,price,sizes,colors,category,photo, (SELECT value FROM settings WHERE key='description:' || CAST(products.id AS TEXT)) AS description, (SELECT value FROM settings WHERE key='gallery:' || CAST(products.id AS TEXT)) AS gallery FROM products "
+                        rows = db.execute("SELECT id,title,price,sizes,colors,category,photo, (SELECT value FROM settings WHERE key='description:' || CAST(products.id AS TEXT)) AS description, (SELECT value FROM settings WHERE key='sale:' || CAST(products.id AS TEXT)) AS old_price, (SELECT value FROM settings WHERE key='gallery:' || CAST(products.id AS TEXT)) AS gallery FROM products "
                                           "WHERE active=1 ORDER BY id DESC").fetchall()
             except sqlite3.Error:
                 return self.reply(503, b"{}", "application/json")
@@ -129,6 +143,7 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
                        "products": [{"id": str(p["id"]), "title": p["title"], "price": p["price"],
                                      "sizes": json.loads(p["sizes"]), "colors": json.loads(p["colors"]),
                                      "description": p["description"] or "",
+                                     "old_price": int(p["old_price"] or 0) if str(p["old_price"] or "").isdigit() else 0,
                                      "gallery": [f"/photo/{p['id']}/{n+1}" for n,_ in enumerate(json.loads(p["gallery"] or "[]"))] if api else [],
                                      "category": p["category"], "photo": f"/photo/{p['id']}" if p["photo"] and api else None}
                                     for p in rows]}

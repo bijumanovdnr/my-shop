@@ -119,8 +119,9 @@ class ShopTest(unittest.TestCase):
         self.app.trial = True
         self.app.public_url = "https://example.com"
         self.msg(1, "/start")
-        self.assertEqual(self.api.actions[-1][1]["reply_markup"]["keyboard"][0][0]["web_app"]["url"],
-                         self.app.public_url)
+        self.assertEqual(self.api.actions[-1][1]["reply_markup"]["keyboard"][0][0]["text"], "🛍 Do‘kon sayti")
+        self.msg(1, "/shop")
+        self.assertEqual(self.api.actions[-1][1]["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"],self.app.public_url)
         self.msg(1, "/autopost on")
         self.assertNotEqual(self.app.setting("autopost"), "on")
         self.add()
@@ -263,3 +264,4 @@ class RelayTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

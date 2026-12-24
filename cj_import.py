@@ -207,8 +207,23 @@ def startup_probe(db_url, api=None, admin=None):
             previous=store.setting("cj:batch")
             batch(store,Client(),int(time.time()))
             current=store.setting("cj:batch")
-            if api and admin and current!=previous and json.loads(current or "{}").get("reviewed"):
-                api.call("sendMessage",chat_id=admin,text="🤖 DON WEAR: yangi AI saralash tayyor. /cjauto orqali ballar va qoralamalarni ko‘ring. Hech narsa e’lon qilinmadi.")
+            if api and admin and current!=previous:
+                report=json.loads(current or "{}")
+                if report.get("reviewed"):
+                    api.call("sendMessage",chat_id=admin,text="🤖 DON WEAR: yangi AI saralash tayyor. /cjreview orqali ko‘ring. Hech narsa e’lon qilinmadi.")
+                for pid in report.get("products",{}):
+                    fresh=json.loads(store.setting("cj:draft:"+pid,"{}"))
+                    for v in fresh.get("variants",[]):
+                        local=store.setting("cj:published:"+v["vid"])
+                        if not local: continue
+                        old=json.loads(store.setting("cj:product:"+local,"{}")).get("supplier",{})
+                        if not old: continue
+                        observed=json.dumps([v["usd"],v["grams"]])
+                        key="cj:observed:"+v["vid"]
+                        baseline=json.dumps([old.get("usd"),old.get("grams")])
+                        if observed != store.setting(key,baseline):
+                            api.call("sendMessage",chat_id=admin,text=f"⚠️ CJ mahsulot #{local}: narx yoki vazn o‘zgardi. CJ: ${v['usd']} · {v['grams']} g. Saytdagi narx o‘zgarmadi. /price orqali tekshiring.")
+                            store.set_setting(key,observed)
         except Exception as exc:
             LOG.warning("CJ batch failed: %s", type(exc).__name__)
         finally:

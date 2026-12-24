@@ -71,6 +71,7 @@ def list_reviews(shop):
     for d in rows[:12]:
         t=token(shop,{'kind':'product','pid':d['pid'],'fingerprint':d['ai']['fingerprint']})
         buttons.append((shop.button(f"{d['ai']['score']}/100 · {d['ai']['title'][:40]}",f'cjview:{t}'),))
+    buttons.append((shop.button('📋 Birgalikda tasdiqlash','manage:17'),))
     buttons.append((shop.button('‹ Orqaga','manage:0'),))
     return shop.send(shop.admin,'🤖 AI tavsiyalari · '+cj_ai.SEASONS[cj_ai.season(shop)][0]+'\n'+('Mahsulotni tanlang, rang va o‘lchamni tekshiring.' if rows else 'Hozir tasdiqlashga tayyor tavsiya yo‘q. /cjauto orqali import holatini tekshiring.'),reply_markup=shop.keys(*buttons))
 
@@ -118,7 +119,7 @@ def quote(shop,ident,client):
     photos=result.get('photo') or []
     if not photos or not photos[-1].get('file_id'): raise cj.CJError('Rasm saqlanmadi. E’lon berilmadi.')
     t=token(shop,{'kind':'quote','pid':d['pid'],'vid':v['vid'],'variant':v,'fingerprint':item['fingerprint'],'season':d['season'],'title':title,'description':d['ai']['description'],'category':cat,'size':size,'color':color,'fx':fx,'tariff':config,'price':price,'photo':photos[-1]['file_id']})
-    return shop.send(shop.admin,'✅ Shu aniq rang va o‘lchamni '+shop.money(price)+' narxda kanal hamda saytga e’lon qilasizmi? Hech qanday CJ buyurtma yoki to‘lov amalga oshirilmaydi.',reply_markup=shop.keys((shop.button('✅ Tasdiqlash',f'cjapprove:{t}'),shop.button('❌ Bekor qilish',f'cjcancel:{t}')),(shop.button('‹ Tavsiyalar','manage:14'),)))
+    return shop.send(shop.admin,'✅ Shu aniq rang va o‘lchamni '+shop.money(price)+' narxda kanal hamda saytga e’lon qilasizmi? Hech qanday CJ buyurtma yoki to‘lov amalga oshirilmaydi.',reply_markup=shop.keys((shop.button('✅ Tasdiqlash',f'cjapprove:{t}'),shop.button('❌ Bekor qilish',f'cjcancel:{t}')),(shop.button('＋ Guruhga saqlash',f'cjsave:{t}'),),(shop.button('‹ Tavsiyalar','manage:14'),)))
 
 def approve(shop,ident,source,client):
     q=get_token(shop,ident,'quote')
@@ -148,6 +149,23 @@ def approve(shop,ident,source,client):
         shop.db.execute('DELETE FROM settings WHERE key=?',('cj:approval:'+str(ident),))
     return shop.send(shop.admin,f'✅ Mahsulot #{pid} sayt va bot katalogiga qo‘shildi. Kanalga yuborish navbatida. /posts orqali tekshiring.')
 
+def grouped(shop):
+    items=[]
+    for ident in json.loads(shop.setting('cj:group','[]')):
+        try: q=get_token(shop,ident,'quote')
+        except cj.CJError: continue
+        if not shop.setting('cj:published:'+q['vid']) and not any(x[1]['vid']==q['vid'] for x in items):
+            items.append((ident,q))
+    return items[:3]
+
+def group_view(shop):
+    items=grouped(shop)
+    if not items:
+        return shop.send(shop.admin,'Guruh bo‘sh. Har bir variant narxini tekshirib, «Guruhga saqlash» tugmasini bosing.',reply_markup=shop.keys((shop.button('‹ Tavsiyalar','manage:14'),)))
+    t=token(shop,{'kind':'group','quotes':[i for i,_ in items]})
+    summary='\n'.join(q['title']+' · '+shop.money(q['price']) for _,q in items)
+    return shop.send(shop.admin,'📋 Guruh · '+str(len(items))+' ta variant\n'+summary+'\n\nHar biri qayta tekshiriladi. O‘zgargan variant e’lon qilinmaydi. E’lonlar alohida yuboriladi.',reply_markup=shop.keys((shop.button('✅ Barchasini tasdiqlash',f'cjgroup:{t}'),),(shop.button('Tozalash',f'cjclear:{t}'),shop.button('‹ Tavsiyalar','manage:14'))))
+
 def callback(shop,action,ident,extras,source):
     client=getattr(shop,'_cj',None)
     if client is None: client=shop._cj=cj.Client()
@@ -156,6 +174,28 @@ def callback(shop,action,ident,extras,source):
         if extras: return
         if action=='cjvariant': return quote(shop,ident,client)
         if action=='cjapprove': return approve(shop,ident,source,client)
+        if action=='cjsave':
+            q=get_token(shop,ident,'quote'); items=grouped(shop)
+            if len(items)>=3 and not any(x[1]['vid']==q['vid'] for x in items):
+                raise cj.CJError('Guruhda ko‘pi bilan 3 ta variant. Avval guruhni tasdiqlang.')
+            ids=[i for i,v in items if v['vid']!=q['vid']]+[str(ident)]
+            shop.set_setting('cj:group',json.dumps(ids))
+            return group_view(shop)
+        if action in ('cjgroup','cjclear'):
+            group=get_token(shop,ident,'group')
+            if action=='cjclear':
+                shop.set_setting('cj:group','[]')
+                shop.set_setting('cj:approval:'+str(ident),'{}')
+                return group_view(shop)
+            if group['quotes']!=[i for i,_ in grouped(shop)]:
+                raise cj.CJError('Guruh o‘zgargan yoki eskirgan. Qayta oching.')
+            shop.set_setting('cj:group','[]')
+            shop.set_setting('cj:approval:'+str(ident),'{}')
+            for pos,quote_id in enumerate(group['quotes'],1):
+                try: approve(shop,quote_id,source*10+pos,client)
+                except (cj.CJError,OSError,ValueError,KeyError,StopIteration) as exc:
+                    shop.send(shop.admin,'Variant e’lon qilinmadi: '+(str(exc) if isinstance(exc,cj.CJError) else 'ma’lumot xatosi'))
+            return shop.send(shop.admin,'Guruh tekshirildi. Yuqoridagi natijalar va /posts orqali holatini ko‘ring.')
         if action=='cjreject':
             item=get_token(shop,ident,'product'); candidate(shop,item['pid'])
             shop.set_setting(reject_key(item['pid']),'yes')
