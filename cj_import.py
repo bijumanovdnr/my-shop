@@ -157,9 +157,11 @@ def batch(store, client, now):
         fx = usd_rate()
     except Exception:
         fx = ""
-    terms = store.setting("cj:terms","hoodie").split(",")[:4]
+    import cj_ai
+    terms = store.setting("cj:terms",cj_ai.TERMS if cj_ai.configured() else "hoodie").split(",")[:4]
     tariff = json.loads(store.setting("cj:tariff","{}"))
     collected = {}
+    reviewed = 0
     for term in terms:
         for item in client.search(term.strip())[:3]:
             pid = str(item["id"])
@@ -174,16 +176,17 @@ def batch(store, client, now):
             if tariff and fx:
                 for v in data["variants"]:
                     v["estimate"] = price_usz(v["usd"],v["grams"],tariff["domestic"],tariff["cargo"],fx,tariff["margin"])
+            if cj_ai.review_draft(store,data,now): reviewed += 1
             save_draft(store,data)
             collected[pid] = len(data["variants"])
     if not collected:
         raise CJError("CJ kiyim qidiruvida natija yo‘q.")
-    store.set_setting("cj:batch",json.dumps({"time":now,"fx":fx,"products":collected}))
+    store.set_setting("cj:batch",json.dumps({"time":now,"fx":fx,"products":collected,"reviewed":reviewed}))
     store.set_setting("cj:next",now+6*3600)
     LOG.info("CJ batch OK products=%s variants=%s exchange=%s priced=%s",
              len(collected),sum(collected.values()),bool(fx),bool(tariff and fx))
 
-def startup_probe(db_url):
+def startup_probe(db_url, api=None, admin=None):
     if not os.environ.get("CJ_API_KEY") or not db_url: return
     from storage import Postgres
     db=Postgres(db_url)
@@ -196,7 +199,12 @@ def startup_probe(db_url):
                 db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(k,str(v)))
     while True:
         try:
-            batch(Store(),Client(),int(time.time()))
+            store=Store()
+            previous=store.setting("cj:batch")
+            batch(store,Client(),int(time.time()))
+            current=store.setting("cj:batch")
+            if api and admin and current!=previous and json.loads(current or "{}").get("reviewed"):
+                api.call("sendMessage",chat_id=admin,text="🤖 DON WEAR: yangi AI saralash tayyor. /cjauto orqali ballar va qoralamalarni ko‘ring. Hech narsa e’lon qilinmadi.")
         except Exception as exc:
             LOG.warning("CJ batch failed: %s", type(exc).__name__)
         finally:
@@ -204,6 +212,14 @@ def startup_probe(db_url):
         time.sleep(900)
 
 def auto_settings(shop,arg):
+    import cj_ai
+    if arg in ("ai on","ai off"):
+        shop.set_setting("cj:ai:enabled",arg.split()[1])
+        if arg=="ai on":
+            shop.set_setting("cj:next",0)
+    elif arg=="winter":
+        shop.set_setting("cj:terms",cj_ai.TERMS)
+        shop.set_setting("cj:next",0)
     if arg in ("on","off"):
         shop.set_setting("cj:enabled",arg)
         if arg=="on": shop.set_setting("cj:next",0)
@@ -221,22 +237,26 @@ def auto_settings(shop,arg):
         shop.set_setting("cj:tariff",json.dumps(dict(cargo=cargo,domestic=domestic,margin=margin)))
         shop.set_setting("cj:next",0)
     report=json.loads(shop.setting("cj:batch","{}"))
-    lines=["CJ avtomatik import · "+shop.setting("cj:enabled","on"),shop.setting("cj:terms","hoodie"),
+    lines=["CJ avtomatik import · "+shop.setting("cj:enabled","on"),shop.setting("cj:terms",cj_ai.TERMS if cj_ai.configured() else "hoodie"),
+           "AI: "+(shop.setting("cj:ai:enabled","on")+" · "+shop.setting("cj:ai:status","sinov kutilmoqda") if cj_ai.configured() else "kalit kiritilmagan"),
            "Kurs: "+(report.get("fx") or "olinmadi"),"Har 6 soatda, server ishlaganda. Faqat qoralama."]
-    for pid in report.get("products",{}):
-        data=json.loads(shop.setting("cj:draft:"+pid,"{}"))
+    drafts=[(pid,json.loads(shop.setting("cj:draft:"+pid,"{}"))) for pid in report.get("products",{})]
+    for pid,data in sorted(drafts,key=lambda pair:pair[1].get("ai",{}).get("score",-1),reverse=True):
         variants=data.get("variants",[])
         if variants:
             prices=[v["estimate"] for v in variants if "estimate" in v]
-            lines.append(data["title"][:55]+" · "+str(len(variants))+" variant"+
+            ai=data.get("ai",{})
+            lines.append((f"🤖 {ai['score']}/100 · " if ai else "")+(ai.get("title") or data["title"])[:55]+" · "+str(len(variants))+" variant"+
                          (" · "+shop.money(min(prices))+" dan" if prices else "")+"\n/cjimport "+pid)
-    lines.extend(["/cjauto on yoki /cjauto off","/cjauto search hoodie,t-shirt",
+    lines.extend(["/cjauto on yoki /cjauto off","/cjauto winter · qishki klassik kolleksiya","/cjauto ai on yoki /cjauto ai off","/cjauto search hoodie,t-shirt",
                   "/cjauto price KARGO_USD_KG XITOY_USD USTAMA_FOIZ"])
     return shop.send(shop.admin,"\n".join(lines)[:4000])
 
 def draft_message(data):
     rows=[f'{v["vid"]} · {v["option"]} · ${v["usd"]} · {v["grams"]} g' for v in data["variants"][:12]]
-    return ("CJ xomaki mahsulot (mijozga ko‘rinmaydi)\n"+data["title"]+"\nPID: "+data["pid"]+"\n"+"\n".join(rows)
+    ai=data.get("ai")
+    review=(f"\n🤖 {ai['score']}/100 · {ai['title']}\n{ai['description']}\n{ai['reason']}\n"+("Rasm tahlil qilingan." if ai["visual"] else "Faqat matn tahlil qilingan.")) if ai else ""
+    return ("CJ xomaki mahsulot (mijozga ko‘rinmaydi)\n"+data["title"]+review+"\nPID: "+data["pid"]+"\n"+"\n".join(rows)
             +"\n\nE’lon qilishdan oldin Tujjor tarifi va ombor qabulini tasdiqlang. /cjpublish")
 
 def admin_command(shop, cmd, arg, source):
@@ -253,7 +273,11 @@ def admin_command(shop, cmd, arg, source):
                              +"\n\n/cjimport CJ_ID" if items else "Mahsulot topilmadi.")
         if cmd=="/cjimport":
             if not PID.fullmatch(arg): return shop.send(shop.admin,"/cjimport CJ_ID")
+            import cj_ai
+            previous=json.loads(shop.setting("cj:draft:"+arg,"{}"))
             data=client.detail(arg)
+            if previous.get("ai",{}).get("fingerprint")==cj_ai.fingerprint(data):
+                data["ai"]=previous["ai"]
             save_draft(shop,data)
             return shop.send(shop.admin,draft_message(data))
         if cmd=="/cjpublish":
