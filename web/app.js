@@ -111,6 +111,8 @@ function select(p) {
   by("share").hidden = !config.bot;
   by("product-title").textContent = p.title;
   by("product-price").textContent = money(p.price);
+  by("product-description").textContent = p.description || "";
+  by("product-description").hidden = !p.description;
   [[by("size"), p.sizes], [by("color"), p.colors]].forEach(([node, options]) => {
     node.replaceChildren(...options.map((v, i) => { const opt = make("option", v); opt.value = i; return opt; }));
   });
