@@ -217,7 +217,9 @@ def startup_probe(db_url, api=None, admin=None):
 
 def auto_settings(shop,arg):
     import cj_ai
-    if arg in ("ai on","ai off"):
+    if arg in ("warehouse ok","warehouse off"):
+        shop.set_setting("cj:warehouse",arg.split()[1])
+    elif arg in ("ai on","ai off"):
         shop.set_setting("cj:ai:enabled",arg.split()[1])
         if arg=="ai on":
             shop.set_setting("cj:next",0)
@@ -247,6 +249,7 @@ def auto_settings(shop,arg):
     selected=cj_ai.season(shop)
     lines=["CJ avtomatik import · "+shop.setting("cj:enabled","on"),"Mavsum: "+cj_ai.SEASONS[selected][0],
            "AI: "+(shop.setting("cj:ai:enabled","on")+" · "+shop.setting("cj:ai:status","sinov kutilmoqda") if cj_ai.configured() else "kalit kiritilmagan"),
+           "Ombor: "+("tasdiqlangan" if shop.setting("cj:warehouse")=="ok" else "tasdiqlanmagan"),
            "Kurs: "+(report.get("fx") or "olinmadi"),"Har 6 soatda, server ishlaganda. Faqat qoralama."]
     if report.get("season")!=selected:
         lines.append("Tanlangan mavsum bo‘yicha yangi saralash kutilmoqda.")
@@ -258,14 +261,16 @@ def auto_settings(shop,arg):
         if variants:
             prices=[v["estimate"] for v in variants if "estimate" in v]
             ai=data.get("ai",{})
-            if data.get("season")!=selected or not ai or ai.get("score",0)<70:
+            if shop.setting("cj:rejected:"+pid) or data.get("season")!=selected or not ai or ai.get("score",0)<70:
                 omitted+=1
                 continue
             lines.append((f"🤖 {ai['score']}/100 · " if ai else "")+(ai.get("title") or data["title"])[:55]+" · "+str(len(variants))+" variant"+
                          (" · "+shop.money(min(prices))+" dan" if prices else "")+"\n/cjimport "+pid)
     if omitted: lines.append(f"{omitted} ta mahsulot AI tekshiruvi kutilmoqda yoki mavsumga mos emas; tavsiya qilinmadi.")
     lines.extend(["/cjauto on yoki /cjauto off","/cjauto qish · bahor · yoz · kuz — mavsum tanlash","/cjauto ai on yoki /cjauto ai off","/cjauto search hoodie,t-shirt",
-                  "/cjauto price KARGO_USD_KG XITOY_USD USTAMA_FOIZ"])
+                  "/cjreview — rasmli tavsiya va tasdiqlash",
+                  "/cjauto price KARGO_USD_KG XITOY_USD USTAMA_FOIZ",
+                  "/cjauto warehouse ok — ombor tasdiqlanganidan keyin"] )
     return shop.send(shop.admin,"\n".join(lines)[:4000])
 
 def draft_message(data):
@@ -304,11 +309,18 @@ def admin_command(shop, cmd, arg, source):
             pid,vid,title,category,size,color,fx,cargo,domestic,margin=parts
             if not PID.fullmatch(pid) or not PID.fullmatch(vid) or not 1<=len(title)<=85 or category not in CATEGORIES or not 1<=len(size)<=30 or not 1<=len(color)<=30:
                 raise CJError("ID, nom, toifa, o‘lcham va rangni tekshiring.")
+            import cj_approval
+            config=cj_approval.tariff(shop)
+            if any(number(a)!=number(b) for a,b in ((cargo,config['cargo']),(domestic,config['domestic']),(margin,config['margin']),(fx,usd_rate()))):
+                raise CJError("Tasdiqlangan tarif yoki joriy USD kursi mos emas. /cjreview")
             key="cj:published:"+vid
             if shop.setting(key): return shop.send(shop.admin,"Bu CJ varianti avval e’lon qilingan.")
             data=client.detail(pid)
             variant=next((v for v in data["variants"] if v["vid"]==vid),None)
             if not variant: raise CJError("Xitoy omboridagi variant topilmadi.")
+            exact=cj_approval.options(variant,data["title"])
+            if exact != (category,size.upper(),color):
+                raise CJError("CJ variantining aniq rangi va o‘lchami mos emas.")
             price=price_usz(variant["usd"],variant["grams"],domestic,cargo,fx,margin)
             photo=None
             if variant["photo"]:
