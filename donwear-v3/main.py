@@ -1,0 +1,897 @@
+"""DonWear: single-instance Telegram long poller with PostgreSQL or local SQLite."""
+import json
+import logging
+import os
+import re
+import signal
+import sqlite3
+import sys
+import threading
+import web_orders
+import cj_import
+import customer_profile
+from storage import Postgres
+from catalog_web import make_http, CATEGORIES
+from urllib.parse import urlsplit
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+LOG = logging.getLogger("donwear")
+STATUSES = {"yangi": "Yangi", "qabul": "Tasdiqlandi", "yolda": "Yo‘lda",
+            "tayyor": "Yetkazishga tayyor", "yetkazildi": "Yetkazildi", "bekor": "Bekor qilindi"}
+NEXT = {"yangi": {"qabul", "bekor"}, "qabul": {"yolda", "bekor"},
+        "yolda": {"tayyor", "bekor"}, "tayyor": {"yetkazildi"}, "yetkazildi": set(), "bekor": set()}
+
+
+CUSTOMER_COMMANDS = [
+    ("start", "Xush kelibsiz va bosh menyu"),
+    ("shop", "Onlayn do‘konni ochish"),
+    ("catalog", "Mahsulotlar katalogi"),
+    ("myorders", "Buyurtmalarim va ularning holati"),
+    ("ask", "Do‘kon bilan bog‘lanish"),
+    ("delivery", "Yetkazish ma’lumotlarini yuborish"),
+    ("cancel", "Yangi buyurtmani bekor qilish"),
+    ("help", "Yordam va buyurtma berish tartibi"),
+]
+ADMIN_COMMANDS = [
+    ("price", "Narxni yangilash"),
+    ("sale", "Chegirma: mahsulot ID va yangi narx"),
+    ("panel", "Admin boshqaruv paneli"),
+    ("add", "Yangi mahsulot qo‘shish"),
+    ("stats", "Savdo, xarajat va mashhur mahsulotlar"),
+    ("cost", "Buyurtmaning haqiqiy xarajatini kiritish"),
+    ("orders", "Barcha buyurtmalarni ko‘rish"),
+    ("status", "Buyurtma holatini yangilash"),
+    ("hide", "Mahsulotni katalogdan yashirish"),
+    ("autopost", "Kanalga avtomatik post sozlamasi"),
+    ("posts", "Kanal postlari holatini ko‘rish"),
+    ("retry", "Tasdiqlanmagan postni qayta urinish"),
+    ("markposted", "Postni chiqdi deb belgilash"),
+    ("cjauto", "CJ avtomatik import va tariflar"),
+    ("cjreview", "AI tavsiyalarini rasmli ko‘rish va tasdiqlash"),
+    ("cjseason", "Qish, bahor, yoz yoki kuzni tanlash"),
+    ("adminhelp", "Admin buyruqlari va vazifalari"),
+    ("cjtest", "CJ API va maxfiy import sinovi"),
+    ("cjsearch", "CJ mahsulot qidirish"),
+    ("cjimport", "CJ mahsulotni xomaki yuklash"),
+    ("cjpublish", "CJ variantini narx bilan e’lon qilish"),
+]
+MENU_ACTIONS = {"🛍 Katalog": "/catalog", "📦 Buyurtmalarim": "/myorders",
+                "ℹ️ Yordam": "/help", "⚙️ Admin panel": "/panel",
+                "🛍 Do‘kon sayti": "/shop"}
+
+def configure_bot(api, admin, trial=False):
+    """Set public and owner-specific Telegram slash menus; no messages are sent."""
+    def update(method, **params):
+        try:
+            api.call(method, **params)
+            LOG.info("Telegram %s configured.", method)
+        except TelegramError as exc:
+            LOG.warning("Telegram %s could not be configured (code %s).", method, exc.code)
+    def commands(items):
+        return [{"command": name, "description": description} for name, description in items]
+    update("setMyCommands", commands=commands(CUSTOMER_COMMANDS), scope={"type": "default"})
+    update("setMyCommands", commands=commands(CUSTOMER_COMMANDS + ADMIN_COMMANDS),
+           scope={"type": "chat", "chat_id": admin})
+    update("setChatMenuButton", menu_button={"type": "commands"})
+    update("setChatMenuButton", chat_id=admin, menu_button={"type": "commands"})
+    description = ("Assalomu alaykum va rahmatullohi va barokatuh! 🤍\n"
+                   "DON WEAR — sizga mos liboslar, qulay katalog va e’tiborli xizmat. "
+                   "Boshlash tugmasini bosing va yoqqan mahsulotingizni tanlang.")
+    if trial:
+        description += "\nBuyurtma shartlarini do‘kon bilan Telegram’da kelishing."
+    update("setMyDescription", description=description)
+    update("setMyShortDescription", short_description="DON WEAR • Liboslar va qulay onlayn katalog")
+
+
+class TelegramError(Exception):
+    def __init__(self, code=0, retry_after=0):
+        self.code = code
+        self.retry_after = retry_after
+        super().__init__(f"Telegram code: {code}")
+
+
+class Telegram:
+    def __init__(self, token):
+        self.base = f"https://api.telegram.org/bot{token}/"
+        # Do not follow redirects which could transfer the URL containing the token.
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+        self.opener = urllib.request.build_opener(NoRedirect())
+
+    def call(self, method, **fields):
+        req = urllib.request.Request(self.base + method,
+            data=json.dumps(fields).encode(), headers={"Content-Type": "application/json"})
+        try:
+            with self.opener.open(req, timeout=35) as res:
+                data = json.load(res)
+        except urllib.error.HTTPError as exc:
+            try:
+                obj = json.loads(exc.read(8192))
+                retry = obj.get("parameters", {}).get("retry_after", 0)
+            except (ValueError, AttributeError):
+                retry = 0
+            raise TelegramError(exc.code, retry) from None
+        except (OSError, ValueError):
+            raise TelegramError() from None
+        if not data.get("ok"):
+            raise TelegramError(data.get("error_code", 0))
+        return data["result"]
+
+
+class Shop:
+    def __init__(self, db, api, admin, channel, username, public_url='', trial=False):
+        self.db, self.api, self.admin, self.channel = db, api, admin, channel
+        self.username = username
+        self.public_url = public_url
+        self.trial = trial
+        self.panel_step = None
+        self.relay = False
+        self.sync = False
+        self.persistent = isinstance(db, Postgres)
+        if self.persistent:
+            db.initialize()
+            return
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+        PRAGMA foreign_keys=ON;
+        CREATE TABLE IF NOT EXISTS products (
+          id INTEGER PRIMARY KEY, title TEXT NOT NULL, price INTEGER NOT NULL,
+          sizes TEXT NOT NULL, colors TEXT NOT NULL, photo TEXT,
+          active INTEGER NOT NULL DEFAULT 1, post TEXT NOT NULL DEFAULT 'off',
+          post_at INTEGER NOT NULL DEFAULT 0, post_id INTEGER, source INTEGER UNIQUE
+        );
+        CREATE TABLE IF NOT EXISTS drafts (
+          uid INTEGER PRIMARY KEY, product INTEGER NOT NULL, step TEXT NOT NULL,
+          size TEXT, color TEXT, nonce INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS orders (
+          id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, product INTEGER NOT NULL,
+          title TEXT NOT NULL, price INTEGER NOT NULL, size TEXT NOT NULL,
+          color TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'yangi',
+          nonce INTEGER NOT NULL, UNIQUE(uid, nonce)
+        );
+        CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        UPDATE products SET post='check' WHERE post='sending';
+        """)
+        web_orders.migrate(db)
+
+    def send(self, chat, message, **args):
+        return self.api.call("sendMessage", chat_id=chat, text=message, **args)
+
+    def best_effort(self, chat, message, **args):
+        try:
+            self.send(chat, message, **args)
+        except TelegramError as exc:
+            LOG.warning("A private notification failed (code %s).", exc.code)
+
+    @staticmethod
+    def keys(*rows):
+        return {"inline_keyboard": [list(r) for r in rows]}
+
+    @staticmethod
+    def button(label, data):
+        return {"text": label, "callback_data": data}
+
+    def main_menu(self, uid):
+        top = {"text": "🛍 Do‘kon sayti"}
+        if not self.public_url:
+            top = {"text": "🛍 Katalog"}
+        rows = [[top], [{"text": "🛍 Katalog"}, {"text": "📦 Buyurtmalarim"}],
+                [{"text": "ℹ️ Yordam"}]]
+        if not self.public_url:
+            rows.pop(0)
+        if uid == self.admin:
+            rows.append([{"text": "⚙️ Admin panel"}])
+        return {"keyboard": rows, "resize_keyboard": True, "is_persistent": True,
+                "input_field_placeholder": "Sizga qanday yordam beraylik?"}
+
+    def welcome(self, uid, first_name=""):
+        name = " ".join(str(first_name).split())[:50]
+        greeting = ("Assalomu alaykum va rahmatullohi va barokatuh! 🤍"
+                    + (f"\n{name}, DON WEAR oilasiga xush kelibsiz!" if name else
+                       "\nDON WEAR oilasiga xush kelibsiz!"))
+        text = (greeting + "\n\n"
+                "Sizga mos, did bilan tanlangan liboslarni topishga yordam berishdan mamnunmiz. "
+                "Bemalol katalogimizni tomosha qiling, yoqqan libosingizni tanlang. ✨\n\n"
+                "Alloh kuningizga va ishlaringizga baraka bersin!\n\n"
+                "Quyidagi tugmalardan foydalanishingiz mumkin.")
+        if self.trial and not self.relay and uid != self.admin:
+            text += "\n\nDo‘kon hozir tanishuv rejimida. Haqiqiy buyurtmalar hali ochilmagan."
+        return self.send(uid, text, reply_markup=self.main_menu(uid))
+
+    def help(self, uid):
+        text = ("🤍 DON WEAR · Sizga yordam beramiz\n\n"
+                "1. Katalog yoki Do‘kon sayti orqali libos tanlang.\n"
+                "2. O‘lcham va rangni belgilang.\n"
+                "3. Buyurtmani tasdiqlang va uning holatini kuzating.\n\n"
+                + "\n".join(f"/{cmd} — {desc}" for cmd, desc in CUSTOMER_COMMANDS))
+        if uid == self.admin:
+            text += "\n\n⚙️ Admin buyruqlari: /panel"
+        text += "\n\nSavolingiz bo‘lsa, /ask va savol matnini yozing."
+        return self.send(uid, text, reply_markup=self.main_menu(uid))
+
+    def product(self, pid):
+        return self.db.execute("SELECT * FROM products WHERE id=? AND active=1", (pid,)).fetchone()
+
+    @staticmethod
+    def money(price):
+        return f"{price:,}".replace(",", " ") + " so‘m"
+
+    def channel_buttons(self, pid=None):
+        base=f"https://t.me/{self.username}?start="
+        catalog={"text":"✨ Kolleksiyani ko‘rish","url":base+"catalog"}
+        if pid is None: return self.keys((catalog,))
+        return self.keys(({"text":"🛍 Kiyimni ko‘rish · buyurtma","url":base+f"p_{pid}"},),(catalog,))
+
+    def link_channel_post(self, post, pid=None):
+        # Only add buttons to the configured channel. Preserve unrelated existing buttons.
+        if not self.sync or str(post.get("chat",{}).get("id")) != self.setting("channel_id"): return
+        old=post.get("reply_markup",{}).get("inline_keyboard",[])
+        wanted=self.channel_buttons(pid)["inline_keyboard"]
+        # Product links are added to manual product posts; generic posts retain their custom keyboards.
+        if pid is None and (old or self.db.execute("SELECT id FROM products WHERE post_id=?", (post["message_id"],)).fetchone()): return
+        urls={b.get("url") for row in old for b in row}
+        add=[row for row in wanted if row[0]["url"] not in urls]
+        if not add:return
+        try:
+            self.api.call("editMessageReplyMarkup",chat_id=post["chat"]["id"],message_id=post["message_id"],reply_markup={"inline_keyboard":old+add})
+        except TelegramError as exc:
+            if pid is not None and exc.code!=400:
+                self.best_effort(self.admin,f"Kanal posti #{post['message_id']} uchun tugma qo‘shilmadi. Bot huquqini tekshiring.")
+
+    def card(self, chat, product, *, channel=False, edit=False):
+        p = product
+        text = (f"✨ {p['title']}\n"
+                f"━━━━━━━━━━━━━━━\n"
+                f"💰 Narxi: {self.money(p['price'])}\n"
+                f"📏 O‘lchamlar: {', '.join(json.loads(p['sizes']))}\n"
+                f"🎨 Ranglar: {', '.join(json.loads(p['colors']))}\n\n"
+                "Yoqqan bo‘lsa, o‘zingizga mos variantni tanlang. 🤍\n"
+                "Mavjudligi va yetkazish muddatini do‘kon tasdiqlaydi.")
+        description=self.setting("description:"+str(p["id"]))[:400]
+        if description:
+            text += "\n\n"+description
+        if channel:
+            args={"reply_markup":self.channel_buttons(p["id"])}
+        else:
+            args={"reply_markup":self.keys((self.button("🛍 Buyurtma berish", f"buy:{p['id']}"),))}
+        if self.trial and not self.relay and not channel and chat != self.admin:
+            text += "\n\nHaqiqiy buyurtma hali ochilmagan."
+            args = {}
+        if edit:
+            method, field = ("editMessageCaption","caption") if p["photo"] else ("editMessageText","text")
+            return self.api.call(method, chat_id=chat, message_id=p["post_id"], **{field:text}, **args)
+        if p["photo"]:
+            return self.api.call("sendPhoto", chat_id=chat, photo=p["photo"], caption=text, **args)
+        return self.send(chat, text, **args)
+
+    def catalog(self, uid, page=0):
+        if not 0 <= page <= 10000:
+            return
+        rows = self.db.execute("SELECT id,title,price FROM products WHERE active=1 "
+            "ORDER BY id DESC LIMIT 11 OFFSET ?", (page * 10,)).fetchall()
+        if not rows:
+            self.send(uid, "🤍 Katalogimiz hozircha bo‘sh. Yangi liboslar qo‘shilganda shu yerda ko‘rasiz.")
+            return
+        buttons = [(self.button(p["title"][:35] + " · " + self.money(p["price"]), f"view:{p['id']}"),)
+                   for p in rows[:10]]
+        nav = []
+        if page:
+            nav.append(self.button("‹ Oldingi", f"page:{page-1}"))
+        if len(rows) > 10:
+            nav.append(self.button("Keyingi ›", f"page:{page+1}"))
+        if nav:
+            buttons.append(tuple(nav))
+        self.send(uid, "🛍 DON WEAR · Katalog\n\nKo‘nglingizga yoqqan libosni tanlang. ✨", reply_markup=self.keys(*buttons))
+
+    def show_choices(self, uid, draft, p):
+        nonce = draft["nonce"]
+        step = draft["step"]
+        if step in ("size", "color"):
+            field = "sizes" if step == "size" else "colors"
+            choices = json.loads(p[field])
+            label = "O‘lchamni" if step == "size" else "Rangni"
+            return self.send(uid, f"✨ {p['title']}\n\nIltimos, o‘zingizga mos {label.lower()} tanlang:", reply_markup=self.keys(*[
+                (self.button(item, f"{step}:{nonce}:{i}"),) for i, item in enumerate(choices)
+            ], (self.button("Bekor qilish", f"stop:{nonce}"),)))
+        summary = (f"🤍 Tanlovingizni tekshirib oling!\n\n"
+                   f"🛍 {p['title']}\n📏 O‘lcham: {draft['size']}\n🎨 Rang: {draft['color']}\n"
+                   f"💰 Jami: {self.money(p['price'])}\n\n"
+                   "Hammasi to‘g‘ri bo‘lsa, buyurtmangizni yuboring. "
+                   "Do‘kon uni ko‘rib chiqadi. Hozir to‘lov olinmaydi.")
+        self.send(uid, summary, reply_markup=self.keys(
+            (self.button("✅ Buyurtmani yuborish", f"ok:{nonce}"),
+             self.button("Bekor qilish", f"stop:{nonce}")),))
+
+    def callback(self, update):
+        q = update["callback_query"]
+        uid = q.get("from", {}).get("id")
+        msg = q.get("message", {})
+        chat = msg.get("chat", {})
+        if chat.get("type") != "private" or chat.get("id") != uid:
+            return
+        try:
+            self.api.call("answerCallbackQuery", callback_query_id=q["id"])
+        except TelegramError:
+            pass
+        data = q.get("data", "")
+        if not re.fullmatch(r"[a-z]+:[0-9]{1,18}(?::[0-9]{1,2})?", data):
+            return
+        action, value, *extras = data.split(":")
+        if self.trial and not self.relay and uid != self.admin and action not in ("page", "view"):
+            return self.send(uid, "🤍 Qiziqishingiz uchun rahmat! Haqiqiy buyurtmalar hali ochilmagan.")
+        num = int(value)
+        if uid == self.admin and action == "manage":
+            self.panel_step = None
+            cmds = {0:"/panel", 2:"/orders", 3:"/posts", 8:"/cjseason", 9:"/adminhelp", 14:"/cjreview",15:"/cjauto",16:"/stats"}
+            seasons={10:"qish",11:"bahor",12:"yoz",13:"kuz"}
+            if num == 18:
+                import cj_ai
+                return self.send(self.admin,"Kimlar uchun saralaymiz? Hozir: "+cj_ai.AUDIENCES[cj_ai.audience(self)],reply_markup=self.keys((self.button("Erkaklar","manage:19"),self.button("Ayollar","manage:20")),(self.button("Ikkalasi","manage:21"),),(self.button("‹ Orqaga","manage:0"),)))
+            if num in (19,20,21):
+                return self.admin_command("/cjauto","audience "+{19:"men",20:"women",21:"both"}[num],{},update["update_id"])
+            if num == 17:
+                import cj_approval
+                return cj_approval.group_view(self)
+            if num in seasons:
+                return self.admin_command("/cjauto",seasons[num],{},update["update_id"])
+            if num in cmds:
+                return self.admin_command(cmds[num],"",{},update["update_id"])
+            prompts = {
+                1: "Rasm izohiga yoki xabarga 5 qator yozing. Saqlanganda kanalga ham chiqishi mumkin.\n\nKlassik ko‘ylak\n250000\nM,L,XL\nQora,Oq\nustki\n\nToifalar: ustki, pastki, oyoq, look, boshqa.",
+                4: "Mahsulot raqami va yangi narxini kiriting. Masalan, 12 180000",
+                5: "Qo‘shimcha rasmni yuboring. Rasm izohiga faqat mahsulot raqamini yozing.",
+                6: "Buyurtma raqami va holatini yozing. Masalan, 12 qabul. Holatlar: qabul, yolda, tayyor, yetkazildi, bekor.",
+                7: "Yashiriladigan mahsulot raqamini yuboring. Kanal posti saqlanadi."}
+            if num in prompts:
+                self.panel_step = num
+                return self.send(uid,prompts[num],reply_markup=self.keys((self.button("‹ Orqaga","manage:0"),)))
+            return
+        if action in ("cjview", "cjvariant", "cjapprove", "cjreject", "cjcancel", "cjsave", "cjgroup", "cjclear"):
+            if uid != self.admin: return
+            import cj_approval
+            return cj_approval.callback(self,action,num,extras,update["update_id"])
+        if action in ("webok", "webstop") and not extras:
+            return web_orders.confirm(self, uid, num, cancel=action == "webstop")
+        if action == "page":
+            return self.catalog(uid, num)
+        if action in ("view", "buy"):
+            p = self.product(num)
+            if not p:
+                return self.send(uid, "Bu mahsulot hozir buyurtma uchun ochiq emas.")
+            if action == "view":
+                return self.card(uid, p)
+            with self.db:
+                self.db.execute("INSERT INTO drafts VALUES(?,?,'size',NULL,NULL,?) ON CONFLICT(uid) DO UPDATE SET product=excluded.product,step='size',size=NULL,color=NULL,nonce=excluded.nonce",
+                                (uid, num, update["update_id"]))
+            draft = self.db.execute("SELECT * FROM drafts WHERE uid=?", (uid,)).fetchone()
+            return self.show_choices(uid, draft, p)
+        if action == "ok":
+            existing = self.db.execute("SELECT id FROM orders WHERE uid=? AND nonce=?",
+                                       (uid, num)).fetchone()
+            if existing:
+                return self.send(uid, f"Buyurtma #{existing['id']} avval qabul qilingan.")
+        draft = self.db.execute("SELECT * FROM drafts WHERE uid=? AND nonce=?", (uid, num)).fetchone()
+        if not draft:
+            return self.send(uid, "Bu tanlov eskirgan. /catalog orqali qayta oching.")
+        if action == "stop":
+            with self.db:
+                self.db.execute("DELETE FROM drafts WHERE uid=?", (uid,))
+            return self.send(uid, "Tanlov bekor qilindi.")
+        p = self.product(draft["product"])
+        if not p:
+            return self.send(uid, "Mahsulot buyurtma uchun yopilgan.")
+        if action == draft["step"] and action in ("size", "color") and len(extras) == 1:
+            choices = json.loads(p["sizes"] if action == "size" else p["colors"])
+            i = int(extras[0])
+            if i >= len(choices):
+                return
+            with self.db:
+                if action == "size":
+                    self.db.execute("UPDATE drafts SET size=?,step='color' WHERE uid=?", (choices[i], uid))
+                else:
+                    self.db.execute("UPDATE drafts SET color=?,step='confirm' WHERE uid=?", (choices[i], uid))
+            new = self.db.execute("SELECT * FROM drafts WHERE uid=?", (uid,)).fetchone()
+            return self.show_choices(uid, new, p)
+        if action == "ok" and draft["step"] == "confirm":
+            ref = num * 10 if self.relay else None
+            if ref and not self.forward_request(uid, f"#{ref} {p['title']} · {draft['size']}/{draft['color']} · {self.money(p['price'])}"):
+                return
+            with self.db:
+                cur = self.db.execute("INSERT INTO orders(id,uid,product,title,price,size,color,nonce,created)"
+                    " VALUES(?,?,?,?,?,?,?,?,?) RETURNING id", (ref, uid, p["id"], p["title"], p["price"],
+                    draft["size"], draft["color"], num,int(time.time())))
+                oid = cur.fetchone()["id"]
+                self.db.execute("DELETE FROM drafts WHERE uid=?", (uid,))
+            if not self.relay:
+                self.best_effort(self.admin, (f"🛍 Yangi buyurtma #{oid}\n{p['title']} · {self.money(p['price'])}\n"
+                                         f"{draft['size']} / {draft['color']}\n/orders"),
+                reply_markup=self.keys(({"text": "Mijoz profili", "url": f"tg://user?id={uid}"},)))
+            self.receipt(uid, f"✅ Buyurtmangiz qabul qilindi!\n\n"
+                f"📋 Buyurtma raqami: #{oid}\n"
+                f"🛍 {p['title']}\n📏 {draft['size']}  ·  🎨 {draft['color']}\n"
+                f"💰 Jami: {self.money(p['price'])}\n"
+                "📦 Holati: Ko‘rib chiqilmoqda\n\n"
+                "DON WEAR’ni tanlaganingiz uchun chin dildan rahmat! 🤍\n"
+                "Do‘kon buyurtmangizni ko‘rib chiqadi. Holatini /myorders orqali kuzatishingiz mumkin.\n"
+                "Xaridingiz barakali bo‘lsin!",
+                oid)
+
+    def setting(self, key, default=""):
+        row = self.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_setting(self, key, value):
+        with self.db:
+            self.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
+
+    def validate_channel(self):
+        me = self.api.call("getMe")
+        chat = self.api.call("getChat", chat_id=self.channel)
+        member = self.api.call("getChatMember", chat_id=chat["id"], user_id=me["id"])
+        if chat.get("type") != "channel" or member.get("status") != "administrator" or not member.get("can_post_messages"):
+            return None
+        return chat["id"]
+
+    def admin_command(self, cmd, arg, msg, source):
+        if cmd == "/stats": return customer_profile.stats(self)
+        if cmd == "/cost": return customer_profile.set_cost(self,arg)
+        if cmd == "/cjreview":
+            import cj_approval
+            return cj_approval.list_reviews(self)
+        if cmd == "/cjseason":
+            import cj_ai
+            self.panel_step=None
+            current=cj_ai.SEASONS[cj_ai.season(self)][0]
+            return self.send(self.admin,"🗓 Mavsum: "+current+"\nTanlangan mavsum uchun yangi qoralamalar saralanadi. Eski e’lonlar o‘chirilmaydi.",reply_markup=self.keys((self.button("❄️ Qish","manage:10"),self.button("🌷 Bahor","manage:11")),(self.button("☀️ Yoz","manage:12"),self.button("🍂 Kuz","manage:13")),(self.button("🤖 Tavsiyalar","manage:14"),self.button("‹ Orqaga","manage:0"))))
+        if cmd == "/adminhelp":
+            self.panel_step=None
+            return self.send(self.admin,"⚙️ Admin buyruqlari\n"+"\n".join("/"+name+" — "+description for name,description in ADMIN_COMMANDS)+"\n/photo ID — mahsulotga qo‘shimcha rasm\n/reply ID matn — mijozga javob\n/cjauto qish, /cjauto bahor, /cjauto yoz, /cjauto kuz — mavsumni almashtirish\n/cjauto ai on yoki off — AI ni yoqish yoki o‘chirish\n/cjauto on yoki off — avtomatik importni boshqarish",reply_markup=self.keys((self.button("‹ Orqaga","manage:0"),)))
+        if cmd in ("/cjauto", "/cjtest", "/cjsearch", "/cjimport", "/cjpublish"):
+            return cj_import.admin_command(self, cmd, arg, source)
+        if cmd == "/reply":
+            target, _, body = arg.partition(" ")
+            if re.fullmatch(r"[1-9][0-9]{0,17}",target) and body:
+                self.send(int(target), "🤍 DON WEAR · " + body[:2000])
+                return self.send(self.admin,"Javob yuborildi.")
+            return self.send(self.admin,"/reply TelegramID javob")
+        if cmd in ("/price","/sale"):
+            match = re.fullmatch(r"([1-9][0-9]{0,17}) ([1-9][0-9]{0,8})",arg)
+            row = self.product(int(match[1])) if match else None
+            if not row:
+                return self.send(self.admin,cmd+" mahsulotID yangi_narx")
+            if cmd=="/sale" and int(match[2])>=row["price"]:
+                return self.send(self.admin,"Chegirma narxi joriy narxdan past bo‘lishi kerak.")
+            if row["post_id"]:
+                if not self.sync:
+                    return self.send(self.admin,"Kanalga ulanishni tekshiring.")
+                if self.setting("manual:"+str(row["post_id"])):
+                    return self.send(self.admin,"Narxni kanal postining o‘zida o‘zgartiring.")
+                updated = dict(row, price=int(match[2]))
+                try:
+                    self.card(int(self.setting("channel_id")), updated, channel=True, edit=True)
+                except TelegramError:
+                    return self.send(self.admin,"Kanal yangilanmadi. Narx saqlanmadi.")
+            with self.db:
+                self.db.execute("UPDATE products SET price=? WHERE id=?", (int(match[2]),row["id"]))
+                self.db.execute("DELETE FROM drafts WHERE product=?", (row["id"],))
+                key="sale:"+str(row["id"])
+                if cmd=="/sale": self.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(key,str(row["price"])))
+                else: self.db.execute("DELETE FROM settings WHERE key=?",(key,))
+            return self.send(self.admin,"Narx yangilandi.")
+        if cmd == "/panel":
+            self.panel_step = None
+            def key(label,n):
+                return self.button(label,f"manage:{n}")
+            return self.send(self.admin,"DON WEAR · Boshqaruv\nKanalga avtomatik post " +
+                ("yoqilgan" if self.setting("autopost") == "on" else "o‘chirilgan") +
+                "\nKanalda mahsulot postini #donwear bilan boshlang.\nCJ: /cjauto · /cjtest · /cjsearch · /cjimport · /cjpublish",
+                reply_markup=self.keys((key("＋ Mahsulot qo‘shish",1),),
+                (key("📦 Buyurtmalar",2),key("🚚 Holat",6)),
+                (key("🛍 Mahsulotlar",3),key("📷 Rasm qo‘shish",5)),
+                (key("Narxni o‘zgartirish",4),key("Yashirish",7)),
+                (key("🗓 Mavsum tanlash",8),key("🤖 AI tavsiyalar",14)),
+                (key("⚙️ CJ sozlamalari",15),key("📊 Hisobot",16)),
+                (key("👥 Kimlar uchun",18),key("📖 Buyruqlar izohi",9)) ))
+        if cmd == "/photo":
+            if not msg.get("photo") or not re.fullmatch(r"[1-9][0-9]{0,17}",arg) or not self.product(int(arg)):
+                return self.send(self.admin,"Rasm izohiga /photo va mahsulot raqamini yozing.")
+            key = "gallery:" + arg
+            gallery = json.loads(self.setting(key,"[]"))
+            image = msg["photo"][-1]["file_id"]
+            if image in gallery or len(gallery) >= 5:
+                return self.send(self.admin,"Rasm bor yoki 5 ta qo‘shimcha rasm limiti to‘lgan.")
+            self.set_setting(key,json.dumps(gallery+[image]))
+            return self.send(self.admin,f"✅ #{arg} uchun rasm saytda saqlandi.")
+        if cmd == "/autopost":
+            if self.trial and not self.relay and arg == "on":
+                return self.send(self.admin, "Kanalga yuborish yopiq.")
+            if arg == "off":
+                self.set_setting("autopost", "off")
+                with self.db:
+                    self.db.execute("UPDATE products SET post='off' WHERE post='queued'")
+                return self.send(self.admin, "Avtomatik postlar to‘xtatildi; navbat bekor qilindi.")
+            if arg != "on":
+                return self.send(self.admin, "Ishlatish: /autopost on yoki /autopost off")
+            try:
+                cid = self.validate_channel()
+            except TelegramError:
+                cid = None
+            if not cid:
+                return self.send(self.admin, "Kanal tekshirilmadi: botda «Post joylash» huquqi bo‘lsin.")
+            self.sync = True
+            self.set_setting("channel_id", cid)
+            self.set_setting("autopost", "on")
+            return self.send(self.admin, "Yoqildi. Endi siz qo‘shgan va tasdiqlagan mahsulotlar kanalga chiqadi.")
+        if cmd in ("/add", "_channel"):
+            parts = [line.strip() for line in arg.splitlines() if line.strip()]
+            if (len(parts) not in (4, 5) or not 1 <= len(parts[0]) <= 85
+                or not re.fullmatch(r"[0-9]{1,9}", parts[1]) or int(parts[1]) < 1):
+                return self.send(self.admin, "📦 Mahsulot qo‘shish\n\n"
+                    "Quyidagi namunani ko‘chirib, o‘zingizning mahsulotingizga moslang. "
+                    "Rasm bilan qo‘shish uchun shu yozuvni surat izohiga joylang.\n\n"
+                    "/add\nQora futbolka\n120000\nS,M,L,XL\nQora,Oq\nustki\n\n"
+                    "Toifa: ustki, pastki, oyoq, look yoki boshqa.")
+            category = parts[4].lower() if len(parts) == 5 else "boshqa"
+            if category not in CATEGORIES:
+                return self.send(self.admin, "Kategoriya: ustki, pastki, oyoq, look yoki boshqa.")
+            options = [[s.strip() for s in raw.split(",")] for raw in parts[2:4]]
+            if any(not 1 <= len(xs) <= 10 or any(not 1 <= len(x) <= 20 for x in xs) for xs in options):
+                return self.send(self.admin, "Har biri 20 belgigacha; 1–10 ta variantni vergul bilan ajrating.")
+            photo = msg["photo"][-1]["file_id"] if msg.get("photo") else None
+            if cmd == "_channel":
+                mid = msg["message_id"]
+                old = self.db.execute("SELECT * FROM products WHERE post_id=?", (mid,)).fetchone()
+                values = (parts[0], int(parts[1]), json.dumps(options[0]), json.dumps(options[1]), photo, category)
+                with self.db:
+                    if old:
+                        if tuple(old[k] for k in ("title","price","sizes","colors","photo","category")) == values:
+                            return
+                        self.db.execute("UPDATE products SET title=?,price=?,sizes=?,colors=?,photo=?,category=? WHERE id=?",
+                                        (*values,old["id"]))
+                        self.db.execute("DELETE FROM drafts WHERE product=?", (old["id"],))
+                    else:
+                        self.db.execute("INSERT INTO products(id,title,price,sizes,colors,photo,category,post,post_id,source)"
+                                        " VALUES(?,?,?,?,?,?,?,'sent',?,?)", (source,*values,mid,source))
+                self.set_setting("manual:"+str(mid),1)
+                if not old: self.link_channel_post(msg,source)
+                return self.best_effort(self.admin, f"✅ Kanal posti #{mid} katalogda yangilandi. /shop")
+            queued = self.setting("autopost") == "on"
+            with self.db:
+                self.db.execute("INSERT INTO products(id,title,price,sizes,colors,photo,post,source,category)"
+                    " VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source) DO NOTHING", (source if self.relay else None, parts[0], int(parts[1]), json.dumps(options[0]),
+                    json.dumps(options[1]), photo, "queued" if queued else "off", source, category))
+                pid = self.db.execute("SELECT id FROM products WHERE source=?", (source,)).fetchone()["id"]
+            return self.send(self.admin, f"✅ Mahsulot #{pid} muvaffaqiyatli qo‘shildi!\n\n"
+                f"🛍 {parts[0]}\n💰 {self.money(int(parts[1]))}\n"
+                "Katalog va saytda ko‘rishingiz mumkin. /shop"
+                + (" Kanal navbatiga qo‘shildi." if queued else ""))
+        if cmd == "/hide":
+            if not re.fullmatch(r"[0-9]{1,18}", arg):
+                return self.send(self.admin, "Ishlatish: /hide 12")
+            with self.db:
+                self.db.execute("UPDATE products SET active=0,post=CASE WHEN post='queued' THEN 'off' ELSE post END WHERE id=?",
+                                (arg,))
+            return self.send(self.admin, "Mahsulot mavjud bo‘lsa katalogdan yashirildi. Eski kanal posti o‘chirilmaydi.")
+        if cmd == "/orders":
+            return self.orders(self.admin, admin=True)
+        if cmd == "/posts":
+            rows = self.db.execute("SELECT id,title,post FROM products ORDER BY id DESC LIMIT 15").fetchall()
+            return self.send(self.admin, "\n".join(f"#{p['id']} {p['title']}: {p['post']}" for p in rows)
+                             or "Hali mahsulot yo‘q.")
+        if cmd in ("/retry", "/markposted"):
+            if not re.fullmatch(r"[0-9]{1,18}", arg):
+                return self.send(self.admin, f"Ishlatish: {cmd} 12")
+            if cmd == "/retry" and self.setting("autopost") != "on":
+                return self.send(self.admin, "Avval /autopost on.")
+            target = "queued" if cmd == "/retry" else "sent"
+            with self.db:
+                cur = self.db.execute("UPDATE products SET post=?,post_at=0 WHERE id=? AND active=1 AND post='check'",
+                                      (target, arg))
+            return self.send(self.admin, "Yangilandi." if cur.rowcount else "Tekshiriladigan post topilmadi.")
+        if cmd == "/status":
+            match = re.fullmatch(r"([0-9]{1,18}) (qabul|yolda|tayyor|yetkazildi|bekor)", arg)
+            if not match:
+                return self.send(self.admin, "Ishlatish: /status 12 qabul (yoki yolda, tayyor, yetkazildi, bekor)")
+            oid, status = match.groups()
+            row = self.db.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+            if not row or status not in NEXT[row["status"]]:
+                return self.send(self.admin, "Buyurtma topilmadi yoki bu holatga o‘tib bo‘lmaydi.")
+            with self.db:
+                self.db.execute("UPDATE orders SET status=?,completed=? WHERE id=?", (status,int(time.time()) if status=="yetkazildi" else 0,oid))
+            try:
+                self.send(row["uid"], f"Buyurtma #{oid}: {STATUSES[status]}.")
+            except TelegramError:
+                return self.send(self.admin, "Holat saqlandi, lekin mijozga xabar yetkazilmadi.")
+            return self.send(self.admin, f"Buyurtma #{oid} yangilandi.")
+
+    def forward_request(self, uid, detail):
+        try:
+            self.send(self.admin, f"🛍 Yangi buyurtma\n{detail}\n\n/reply {uid} javob\n/orders")
+            return True
+        except TelegramError:
+            self.send(uid, "Yetkazilganini tasdiqlay olmadik. /ask orqali aniqlashtiring.")
+            return False
+
+    def contact(self, uid, text):
+        try:
+            self.send(self.admin, f"{text}\n\n/reply {uid} javob")
+        except TelegramError:
+            return self.send(uid,"Xabar yetkazilmadi. Qayta urinib ko‘ring.")
+        return self.send(uid,"Xabaringiz do‘konga yetkazildi. Rahmat! 🤍")
+
+    def receipt(self, uid, text, oid):
+        text += f"\n\n📍 /delivery {oid} telefon, manzil va izoh\nYangi buyurtmani bekor qilish uchun /cancel {oid}"
+        if self.relay and not self.persistent:
+            text += "\nTarix vaqtincha saqlanadi. Ushbu xabarni saqlab qo‘ying."
+        try:
+            return self.send(uid, text, message_effect_id="5159385139981059251", reply_markup=self.main_menu(uid))
+        except TelegramError as exc:
+            if exc.code != 400:
+                raise
+            return self.send(uid, text, reply_markup=self.main_menu(uid))
+
+    def orders(self, uid, admin=False):
+        fields = "SELECT * FROM orders"
+        rows = (self.db.execute(fields + " ORDER BY id DESC LIMIT 15").fetchall()
+                if admin else self.db.execute(fields + " WHERE uid=? ORDER BY id DESC LIMIT 15", (uid,)).fetchall())
+        self.send(uid, "\n".join(f"#{o['id']} {o['title']} · {self.money(o['price'])} · "
+            f"{o['size']}/{o['color']} ×{o['quantity']} · {STATUSES[o['status']]}" for o in rows) or "Hali buyurtma yo‘q.")
+
+    def handle(self, update):
+        post = update.get("channel_post") or update.get("edited_channel_post")
+        if post:
+            if not self.sync or str(post.get("chat", {}).get("id")) != self.setting("channel_id"):
+                return
+            lines = (post.get("caption") or post.get("text") or "").strip().splitlines()
+            if lines and lines[0].strip().lower() == "#donwear":
+                if self.relay:
+                    return self.admin_command("_channel", "\n".join(lines[1:]), post, update["update_id"])
+            # New ordinary text or single-photo posts can open the catalog without importing a product.
+            if "channel_post" in update and lines and not post.get("media_group_id") and (post.get("text") or post.get("photo")):
+                if not post.get("is_automatic_forward"): self.link_channel_post(post)
+            return
+        if "callback_query" in update:
+            return self.callback(update)
+        msg = update.get("message", {})
+        user, chat = msg.get("from", {}), msg.get("chat", {})
+        uid = user.get("id")
+        if not uid or user.get("is_bot") or chat.get("type") != "private" or chat.get("id") != uid:
+            return
+        body = (msg.get("text") or msg.get("caption") or "").strip()
+        body = MENU_ACTIONS.get(body, body)
+        if uid == self.admin and self.panel_step:
+            step, self.panel_step = self.panel_step, None
+            if not body.startswith("/"):
+                cmd = {1:"/add",4:"/price",5:"/photo",6:"/status",7:"/hide"}[step]
+                return self.admin_command(cmd,body,msg,update["update_id"])
+        if body == "/":
+            return self.help(uid)
+        match = re.match(r"^(/\w+)(?:@(\w+))?(?:\s+|$)([\s\S]*)$", body)
+        if not match:
+            return
+        cmd, mention, arg = match.groups()
+        if mention and mention.lower() != self.username.lower():
+            return
+        if cmd == "/start" and not arg.strip():
+            return self.welcome(uid, user.get("first_name", ""))
+        if cmd == "/ask":
+            if not arg.strip():
+                return self.send(uid,"Savolingizni bir xabarda yuboring. Masalan, /ask M o‘lcham bormi?")
+            return self.contact(uid, "💬 " + arg[:1200])
+        if cmd in ("/cancel", "/delivery"):
+            oid, _, info = arg.strip().partition(" ")
+            if not re.fullmatch(r"[1-9][0-9]{0,17}",oid):
+                return self.send(uid, "/cancel 12" if cmd == "/cancel" else "/delivery 12 telefon, manzil va ixtiyoriy izoh")
+            order = self.db.execute("SELECT * FROM orders WHERE id=? AND uid=?", (oid,uid)).fetchone()
+            if not order or order["status"] not in ("yangi", "qabul"):
+                return self.send(uid,"Buyurtmani tekshiring. /myorders")
+            if cmd == "/delivery":
+                if len(info)<10 or len(re.findall(r"[0-9]",info))<7:
+                    return self.send(uid,"/delivery " + oid + " telefon, manzil va ixtiyoriy izoh")
+                return self.contact(uid, f"📍 #{oid} · " + info[:600])
+            if order["status"] != "yangi":
+                return self.send(uid,"Tasdiqlangan buyurtma uchun /ask orqali bog‘laning.")
+            try:
+                self.send(self.admin, f"Buyurtma #{oid} mijoz tomonidan bekor qilindi.")
+            except TelegramError:
+                return self.send(uid,"Bekor qilinmadi. Qayta urinib ko‘ring.")
+            with self.db:
+                self.db.execute("UPDATE orders SET status='bekor' WHERE id=?", (oid,))
+            return self.send(uid,f"Buyurtma #{oid} bekor qilindi.")
+        if cmd == "/help":
+            return self.help(uid)
+        if cmd == "/start" and arg.startswith("w1_"):
+            if self.trial and not self.relay and uid != self.admin:
+                return self.send(uid, "🤍 Qiziqishingiz uchun rahmat! Haqiqiy buyurtmalar hali ochilmagan.")
+            return web_orders.show(self, uid, arg, update["update_id"])
+        if cmd == "/shop":
+            if not self.public_url:
+                return self.send(uid, "Onlayn sayt hali ulanmagan. /catalog orqali katalogni ko‘rishingiz mumkin.")
+            return self.send(uid, "🛍 DON WEAR · Onlayn do‘kon\n\nSizga yoqqan libosni topishingizni tilaymiz. "
+                             "Pastdagi «Do‘kon sayti» tugmasi orqali katalogni oching. 🤍",
+                             reply_markup=self.keys(({"text":"🛍 Do‘konni ochish","web_app":{"url":self.public_url}},)))
+        if cmd == "/start" and arg.strip()=="catalog":
+            return self.catalog(uid)
+        if cmd == "/start" and re.fullmatch(r"p_[0-9]{1,18}", arg):
+            p = self.product(int(arg[2:]))
+            return self.card(uid, p) if p else self.send(uid, "Bu mahsulot hozir mavjud emas. /catalog")
+        if cmd in ("/start", "/catalog"):
+            return self.catalog(uid)
+        if cmd == "/myorders":
+            if self.trial and not self.relay and uid != self.admin:
+                return self.send(uid, "Haqiqiy buyurtmalar hali ochilmagan.")
+            return self.orders(uid)
+        if uid == self.admin:
+            return self.admin_command(cmd, arg.strip(), msg, update["update_id"])
+
+    def publish_one(self, now=None):
+        now = int(time.time()) if now is None else now
+        if (self.relay and not self.sync) or (self.trial and not self.sync) or self.setting("autopost") != "on":
+            return
+        row = self.db.execute("SELECT * FROM products WHERE active=1 AND post='queued' AND post_at<=? "
+                              "ORDER BY id LIMIT 1", (now,)).fetchone()
+        if not row:
+            return
+        # A numeric channel pinned when the owner enabled posting prevents username reassignment.
+        cid = self.setting("channel_id")
+        if not re.fullmatch(r"-[0-9]{1,20}", cid):
+            return
+        with self.db:
+            self.db.execute("UPDATE products SET post='sending' WHERE id=?", (row["id"],))
+        try:
+            result = self.card(int(cid), row, channel=True)
+        except TelegramError as exc:
+            with self.db:
+                if exc.code == 429:
+                    self.db.execute("UPDATE products SET post='queued',post_at=? WHERE id=?",
+                                    (now + max(60, int(exc.retry_after or 0)), row["id"]))
+                else:
+                    self.db.execute("UPDATE products SET post='check' WHERE id=?", (row["id"],))
+            if exc.code != 429:
+                self.best_effort(self.admin, f"Kanal posti #{row['id']} tasdiqlanmadi. /posts orqali ko‘ring. "
+                    f"Kanalda bo‘lmasa /retry {row['id']}, chiqqan bo‘lsa /markposted {row['id']}.")
+            return
+        with self.db:
+            self.db.execute("UPDATE products SET post='sent',post_id=? WHERE id=?",
+                            (result["message_id"], row["id"]))
+
+
+def main():
+    if sys.argv[1:] not in ([], ["--check"]):
+        raise SystemExit("Usage: python main.py [--check]")
+    check = sys.argv[1:] == ["--check"]
+    trial = os.environ.get("DONWEAR_TRIAL") == "1"
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    token = os.environ.get("BOT_TOKEN", "")
+    admin = os.environ.get("ADMIN_ID", "")
+    channel = os.environ.get("CHANNEL_ID", "")
+    if not re.fullmatch(r"[0-9]{5,16}:[A-Za-z0-9_-]{25,100}", token):
+        raise SystemExit("Set a valid BOT_TOKEN in the host's secret environment settings.")
+    if not re.fullmatch(r"[1-9][0-9]{1,17}", admin):
+        raise SystemExit("Set ADMIN_ID to your numeric Telegram user ID.")
+    if not re.fullmatch(r"(?:@[A-Za-z0-9_]{5,32}|-100[0-9]{3,16})", channel):
+        raise SystemExit("Set CHANNEL_ID to @channel or its numeric -100… ID.")
+    os.umask(0o077)
+    path = Path(os.environ.get("DB_PATH", "data/donwear.sqlite3")).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    api = Telegram(token)
+    try:
+        me = api.call("getMe")
+        if (trial or os.environ.get("DONWEAR_DATABASE_URL")) and me.get("username", "").lower() != "donwear_shop_bot":
+            raise SystemExit("Configured token is not for @donwear_shop_bot. No messages sent.")
+        if (trial or os.environ.get("DONWEAR_DATABASE_URL")) and api.call("getWebhookInfo").get("url"):
+            raise SystemExit("Existing webhook is active. Stop the old integration before testing.")
+        if check:
+            chat = api.call("getChat", chat_id=channel)
+            membership = api.call("getChatMember", chat_id=chat["id"], user_id=me["id"])
+            hook = api.call("getWebhookInfo")
+            if chat.get("type") != "channel" or not membership.get("can_post_messages"):
+                raise SystemExit("Channel is not reachable with Post Messages permission.")
+            if hook.get("url"):
+                raise SystemExit("Bot and channel verified, but the old webhook is still active.")
+            print(f"@{me['username']}: channel and Post Messages verified. No message was sent.")
+            return
+    except TelegramError as exc:
+        raise SystemExit(str(exc)) from None
+    shutting_down = False
+    def stop(*_):
+        nonlocal shutting_down
+        shutting_down = True
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    url = os.environ.get("DONWEAR_DATABASE_URL")
+    if url:
+        from psycopg.conninfo import conninfo_to_dict
+        try:
+            options = conninfo_to_dict(url)
+            if options.get("sslmode") not in ("require", "verify-ca", "verify-full"):
+                raise ValueError()
+        except Exception:
+            raise SystemExit("Check the PostgreSQL URL and TLS mode.") from None
+    db = Postgres(url) if url else sqlite3.connect(path)
+    server = None
+    try:
+        public_url = os.environ.get("WEB_PUBLIC_URL", "").strip()
+        if public_url:
+            parsed = urlsplit(public_url)
+            if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+                or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+                raise SystemExit("WEB_PUBLIC_URL must be a bare public HTTPS site origin.")
+        shop = Shop(db, api, int(admin), channel, me["username"], public_url, trial=trial)
+        if url:
+            LOG.info("PostgreSQL ready. Products=%s Orders=%s",
+                     db.execute("SELECT count(*) AS n FROM products").fetchone()["n"],
+                     db.execute("SELECT count(*) AS n FROM orders").fetchone()["n"])
+        server = None
+        port = os.environ.get("PORT") or os.environ.get("DONWEAR_WEB_PORT")
+        if port:
+            host = "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1"
+            public_channel = channel if channel.startswith("@") else None
+            server = make_http(path, host, int(port), me["username"], public_channel, api, trial=trial, database_url=url, bot_token=token)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            LOG.info("Storefront listening on %s:%s.", host, port)
+        shop.relay = bool(url) or trial and os.environ.get("DONWEAR_RELAY") == "1"
+        if shop.relay:
+            try:
+                cid = shop.validate_channel()
+            except TelegramError:
+                cid = None
+            if cid and shop.setting("channel_id",str(cid)) == str(cid):
+                shop.sync = True
+                shop.set_setting("channel_id", cid)
+                if not shop.setting("autopost"):
+                    shop.set_setting("autopost","on")
+            LOG.info("Channel sync: %s", "ready" if shop.sync else "permission unavailable")
+        configure_bot(api, int(admin), trial=trial)
+        if url and os.environ.get("CJ_API_KEY"):
+            threading.Thread(target=cj_import.startup_probe, args=(url,api,int(admin)), daemon=True).start()
+        offset = int(shop.setting("offset", "0"))
+        LOG.info("DonWear started. Press Ctrl+C to stop.")
+        pending = True
+        poll_conflicts = 0
+        while not shutting_down:
+            try:
+                if not url or pending:
+                    shop.publish_one()
+                    if url:
+                        pending = shop.sync and db.execute("SELECT 1 FROM products WHERE post='queued' AND active=1 LIMIT 1").fetchone()
+                        db.close()
+                updates = api.call("getUpdates", offset=offset, timeout=20,
+                                   allowed_updates=["message", "callback_query", "channel_post", "edited_channel_post"])
+                poll_conflicts = 0
+            except TelegramError as exc:
+                if exc.code == 409:
+                    poll_conflicts += 1
+                    if poll_conflicts > 8:
+                        raise SystemExit("Polling conflict: stop the old process or remove the old webhook before running.")
+                    LOG.warning("Temporary polling conflict; waiting for the previous deploy to stop.")
+                    time.sleep(5)
+                    continue
+                LOG.warning("Telegram temporarily unavailable (code %s).", exc.code)
+                time.sleep(min(60, max(3, int(exc.retry_after or 0))))
+                continue
+            for update in updates:
+                if shutting_down:
+                    break
+                try:
+                    shop.handle(update)
+                except TelegramError as exc:
+                    LOG.warning("A response failed (code %s).", exc.code)
+                offset = update["update_id"] + 1
+                shop.set_setting("offset", offset)
+                pending = True
+    finally:
+        if server:
+            server.shutdown()
+            server.server_close()
+        db.close()
+
+
+if __name__ == "__main__":
+    main()
+
