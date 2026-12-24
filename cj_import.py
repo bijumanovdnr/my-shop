@@ -158,7 +158,8 @@ def batch(store, client, now):
     except Exception:
         fx = ""
     import cj_ai
-    terms = store.setting("cj:terms",cj_ai.TERMS if cj_ai.configured() else "hoodie").split(",")[:4]
+    selected=cj_ai.season(store)
+    terms=(store.setting("cj:terms", "hoodie") if selected=="custom" else cj_ai.SEASONS[selected][1]).split(",")[:4]
     tariff = json.loads(store.setting("cj:tariff","{}"))
     collected = {}
     reviewed = 0
@@ -171,6 +172,7 @@ def batch(store, client, now):
                 data = client.detail(pid)
             except CJError:
                 continue
+            data["season"] = selected
             data["updated"] = now
             data["exchange"] = fx
             if tariff and fx:
@@ -181,7 +183,9 @@ def batch(store, client, now):
             collected[pid] = len(data["variants"])
     if not collected:
         raise CJError("CJ kiyim qidiruvida natija yo‘q.")
-    store.set_setting("cj:batch",json.dumps({"time":now,"fx":fx,"products":collected,"reviewed":reviewed}))
+    if cj_ai.season(store)!=selected:
+        return  # admin changed season during the import; do not show stale results
+    store.set_setting("cj:batch",json.dumps({"season":selected,"time":now,"fx":fx,"products":collected,"reviewed":reviewed}))
     store.set_setting("cj:next",now+6*3600)
     LOG.info("CJ batch OK products=%s variants=%s exchange=%s priced=%s",
              len(collected),sum(collected.values()),bool(fx),bool(tariff and fx))
@@ -217,8 +221,10 @@ def auto_settings(shop,arg):
         shop.set_setting("cj:ai:enabled",arg.split()[1])
         if arg=="ai on":
             shop.set_setting("cj:next",0)
-    elif arg=="winter":
-        shop.set_setting("cj:terms",cj_ai.TERMS)
+    elif cj_ai.ALIASES.get(arg,arg) in ("winter","spring","summer","autumn"):
+        selected=cj_ai.ALIASES.get(arg,arg)
+        shop.set_setting("cj:season",selected)
+        shop.set_setting("cj:terms",cj_ai.SEASONS[selected][1])
         shop.set_setting("cj:next",0)
     if arg in ("on","off"):
         shop.set_setting("cj:enabled",arg)
@@ -227,6 +233,7 @@ def auto_settings(shop,arg):
         terms=arg[7:].strip()
         if not re.fullmatch(r"[A-Za-z0-9 -]{1,45}(,[A-Za-z0-9 -]{1,45}){0,3}",terms):
             raise CJError("/cjauto search hoodie,t-shirt")
+        shop.set_setting("cj:season","custom")
         shop.set_setting("cj:terms",terms)
         shop.set_setting("cj:next",0)
     elif arg.startswith("price "):
@@ -237,18 +244,27 @@ def auto_settings(shop,arg):
         shop.set_setting("cj:tariff",json.dumps(dict(cargo=cargo,domestic=domestic,margin=margin)))
         shop.set_setting("cj:next",0)
     report=json.loads(shop.setting("cj:batch","{}"))
-    lines=["CJ avtomatik import · "+shop.setting("cj:enabled","on"),shop.setting("cj:terms",cj_ai.TERMS if cj_ai.configured() else "hoodie"),
+    selected=cj_ai.season(shop)
+    lines=["CJ avtomatik import · "+shop.setting("cj:enabled","on"),"Mavsum: "+cj_ai.SEASONS[selected][0],
            "AI: "+(shop.setting("cj:ai:enabled","on")+" · "+shop.setting("cj:ai:status","sinov kutilmoqda") if cj_ai.configured() else "kalit kiritilmagan"),
            "Kurs: "+(report.get("fx") or "olinmadi"),"Har 6 soatda, server ishlaganda. Faqat qoralama."]
+    if report.get("season")!=selected:
+        lines.append("Tanlangan mavsum bo‘yicha yangi saralash kutilmoqda.")
+        report={}
     drafts=[(pid,json.loads(shop.setting("cj:draft:"+pid,"{}"))) for pid in report.get("products",{})]
+    omitted=0
     for pid,data in sorted(drafts,key=lambda pair:pair[1].get("ai",{}).get("score",-1),reverse=True):
         variants=data.get("variants",[])
         if variants:
             prices=[v["estimate"] for v in variants if "estimate" in v]
             ai=data.get("ai",{})
+            if data.get("season")!=selected or not ai or ai.get("score",0)<70:
+                omitted+=1
+                continue
             lines.append((f"🤖 {ai['score']}/100 · " if ai else "")+(ai.get("title") or data["title"])[:55]+" · "+str(len(variants))+" variant"+
                          (" · "+shop.money(min(prices))+" dan" if prices else "")+"\n/cjimport "+pid)
-    lines.extend(["/cjauto on yoki /cjauto off","/cjauto winter · qishki klassik kolleksiya","/cjauto ai on yoki /cjauto ai off","/cjauto search hoodie,t-shirt",
+    if omitted: lines.append(f"{omitted} ta mahsulot AI tekshiruvi kutilmoqda yoki mavsumga mos emas; tavsiya qilinmadi.")
+    lines.extend(["/cjauto on yoki /cjauto off","/cjauto qish · bahor · yoz · kuz — mavsum tanlash","/cjauto ai on yoki /cjauto ai off","/cjauto search hoodie,t-shirt",
                   "/cjauto price KARGO_USD_KG XITOY_USD USTAMA_FOIZ"])
     return shop.send(shop.admin,"\n".join(lines)[:4000])
 
@@ -276,6 +292,7 @@ def admin_command(shop, cmd, arg, source):
             import cj_ai
             previous=json.loads(shop.setting("cj:draft:"+arg,"{}"))
             data=client.detail(arg)
+            data["season"]=previous.get("season",cj_ai.season(shop))
             if previous.get("ai",{}).get("fingerprint")==cj_ai.fingerprint(data):
                 data["ai"]=previous["ai"]
             save_draft(shop,data)
