@@ -1,0 +1,81 @@
+import copy
+import json
+from unittest.mock import Mock, patch
+import unittest
+import test_main
+import cj_ai
+import cj_import
+import cj_approval
+
+class ApprovalTests(unittest.TestCase):
+    tearDown = test_main.ShopTest.tearDown
+    msg = test_main.ShopTest.msg
+    click = test_main.ShopTest.click
+    channel_posts = test_main.ShopTest.channel_posts
+    # Reuse the real Telegram callback harness, not live services.
+    def setUp(self):
+        test_main.ShopTest.setUp(self)
+        self.raw={'pid':'P1','title':'Men wool coat','variants':[{'vid':'V1','option':'Black-M','usd':'10','grams':'500','photo':'https://cf.cjdropshipping.com/one.jpg'}]}
+        d={**copy.deepcopy(self.raw),'season':'winter'}
+        d['ai']={'score':94,'title':'Klassik palto','description':'Minimalistik bichim.','reason':'Mavsumga mos.','visual':True,'fingerprint':cj_ai.fingerprint(d)}
+        cj_import.save_draft(self.app,d)
+        self.app.set_setting('cj:batch',json.dumps({'season':'winter','products':{'P1':1}}))
+        self.app.set_setting('cj:tariff',json.dumps({'cargo':'8','domestic':'2','margin':'25'}))
+        self.app.set_setting('cj:warehouse','ok')
+        self.msg(1,'/autopost on')
+        self.app._cj=Mock()
+        self.app._cj.detail.side_effect=lambda _:copy.deepcopy(self.raw)
+        orig=self.api.call
+        def call(method,**params):
+            r=orig(method,**params)
+            if method=='sendPhoto': r['photo']=[{'file_id':'fakephoto'}]
+            return r
+        self.api.call=call
+    def count(self):
+        return self.db.execute('SELECT count(*) FROM products').fetchone()[0]
+    def button(self,row=0,col=0):
+        return self.api.actions[-1][1]['reply_markup']['inline_keyboard'][row][col]['callback_data']
+    def select_variant(self):
+        self.msg(1,'/cjreview')
+        self.click(1,self.button())
+        return self.button()
+    def test_review_approval_and_dedupe(self):
+        v=self.select_variant()
+        self.assertEqual(self.count(),0)
+        with patch('cj_import.usd_rate',return_value='12500'):
+            self.click(2,v)
+            self.app._cj.detail.assert_not_called()
+            self.click(1,v)
+            ok=self.button()
+            self.click(2,ok)
+            self.assertEqual(self.count(),0)
+            self.click(1,ok)
+            self.click(1,ok)
+        self.assertEqual(self.count(),1)
+        row=self.db.execute('SELECT * FROM products').fetchone()
+        self.assertEqual((row['price'],row['post'],json.loads(row['sizes']),json.loads(row['colors'])),(250000,'queued',['M'],['Qora']))
+        self.assertEqual(self.app.setting('description:'+str(row['id'])),'Minimalistik bichim.')
+        self.app.publish_one()
+        self.app.publish_one()
+        self.assertEqual(len(self.channel_posts()),1)
+        self.assertIn('Minimalistik bichim.',self.channel_posts()[0][1]['caption'])
+    def test_warehouse_and_price_change(self):
+        v=self.select_variant()
+        self.app.set_setting('cj:warehouse','off')
+        self.click(1,v)
+        self.assertIn('ombori tasdiqlanishi',self.api.actions[-1][1]['text'])
+        self.app.set_setting('cj:warehouse','ok')
+        with patch('cj_import.usd_rate',return_value='12500'):
+            self.click(1,v)
+            ok=self.button()
+            self.raw['variants'][0]['usd']='11'
+            self.click(1,ok)
+            self.assertIn('o‘zgargan',self.api.actions[-1][1]['text'])
+        self.assertEqual(self.count(),0)
+    def test_reject(self):
+        self.select_variant()
+        self.click(1,self.button(1,0))
+        self.msg(1,'/cjreview')
+        self.assertIn('tayyor tavsiya yo‘q',self.api.actions[-1][1]['text'])
+        self.assertEqual(self.count(),0)
+
