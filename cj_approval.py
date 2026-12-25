@@ -179,7 +179,7 @@ def approve(shop,ident,source,client):
         pid=cur.fetchone()['id']
         shop.db.execute('INSERT INTO settings VALUES(?,?)',(key,str(pid)))
         shop.db.execute('INSERT INTO settings VALUES(?,?)',('description:'+str(pid),q['description']))
-        shop.db.execute('INSERT INTO settings VALUES(?,?)',('cj:product:'+str(pid),json.dumps({'pid':q['pid'],'vid':q['vid'],'supplier':variant,'exchange':q['fx'],**q['tariff']})))
+        shop.db.execute('INSERT INTO settings VALUES(?,?)',('cj:product:'+str(pid),json.dumps({'pid':q['pid'],'vid':q['vid'],'supplier':variant,'name':fresh['title'],'sku':fresh.get('sku',''),'exchange':q['fx'],**q['tariff']})))
         shop.db.execute('DELETE FROM settings WHERE key=?',('cj:approval:'+str(ident),))
     return shop.send(shop.admin,f'✅ Mahsulot #{pid} sayt va bot katalogiga qo‘shildi. Kanalga yuborish navbatida. /posts orqali tekshiring.')
 

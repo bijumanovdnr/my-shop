@@ -1,0 +1,173 @@
+"""Owner-only manual supplier fulfilment. No external purchase or payment calls."""
+import json
+import re
+import time
+import cj_import as cj
+
+CJ_HOME = "https://cjdropshipping.com/"
+OPEN = ("yangi", "qabul", "yolda", "tayyor")
+REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,59}(?:\s*,\s*[A-Za-z0-9][A-Za-z0-9_-]{0,59}){0,7}")
+
+
+def obj(shop, key):
+    try:
+        value=json.loads(shop.setting(key, "null"))
+        return value if isinstance(value, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def supplier_item(shop, local_id):
+    m=obj(shop, f"cj:product:{local_id}")
+    pid,vid=m.get("pid"),m.get("vid")
+    v=m.get("supplier")
+    if not isinstance(pid,str) or not isinstance(vid,str) or not cj.PID.fullmatch(pid) or not cj.PID.fullmatch(vid):
+        return None
+    if not isinstance(v,dict) or v.get("vid")!=vid or not v.get("option"):
+        return None
+    draft=obj(shop, "cj:draft:"+pid)
+    return {"pid":pid,"vid":vid,"option":cj.text(v["option"],100),
+            "name":cj.text(m.get("name") or draft.get("title"),160),
+            "sku":cj.text(m.get("sku") or draft.get("sku"),100),
+            "usd":cj.text(v.get("usd"),30),"variant_sku":cj.text(v.get("sku"),100)}
+
+
+def source(shop, product_id, size, color):
+    """Resolve saved exact published variant(s), including all three bundle components."""
+    p=shop.db.execute("SELECT sizes,colors FROM products WHERE id=?",(product_id,)).fetchone()
+    if not p or size not in json.loads(p["sizes"]) or color not in json.loads(p["colors"]):
+        return []
+    bundle=obj(shop, f"cj:bundle:{product_id}")
+    if bundle:
+        ids=bundle.get("component_ids",[])
+        if not isinstance(ids,list) or len(ids)!=3 or any(type(n) is not int or n<1 for n in ids):
+            return []
+        items=[supplier_item(shop,n) for n in ids]
+        return items if all(items) else []
+    m=supplier_item(shop,product_id)
+    return [m] if m else []
+
+
+def snapshot(shop, oid, product_id, size, color):
+    # Within the existing order transaction; no API usage, no schema change.
+    details=source(shop,product_id,size,color)
+    shop.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",
+                    (f"fulfill:source:{oid}",json.dumps({"items":details},ensure_ascii=False)))
+
+
+def order_source(shop,row):
+    old=obj(shop, f"fulfill:source:{row['id']}")
+    if "items" in old:
+        return old["items"] if isinstance(old["items"],list) else []
+    return source(shop,row["product"],row["size"],row["color"])
+
+
+def product_url(item):
+    # CJ public product pages include the actual product ID, numeric or UUID.
+    pid=item.get("pid","")
+    if not isinstance(pid,str) or not cj.PID.fullmatch(pid):
+        return None
+    slug=re.sub(r"[^a-z0-9]+","-",item.get("name","").lower().replace("\x27","").replace("’","")).strip("-")[:130].rstrip("-") or "product"
+    return CJ_HOME+"product/"+slug+"-p-"+pid+".html"
+
+
+def notice_keys(shop,uid,ids):
+    return shop.keys(*((shop.button(f"📦 Buyurtma #{oid}ni ochish",f"aorder:{oid}"),) for oid in ids),
+                     ({"text":"👤 Mijoz profili","url":f"tg://user?id={uid}"},))
+
+
+def state(shop,oid):
+    return obj(shop,f"fulfill:state:{oid}")
+
+
+def save_state(shop,oid,value):
+    shop.set_setting(f"fulfill:state:{oid}",json.dumps(value,ensure_ascii=False))
+
+
+def store_delivery(shop,row,info):
+    shop.set_setting(f"fulfill:delivery:{row['id']}",info[:600])
+
+
+def card(shop,row,statuses,next_states):
+    oid=row["id"]
+    data=state(shop,oid)
+    items=order_source(shop,row)
+    total=row["price"]*row["quantity"]
+    lines=[f"📦 Buyurtma #{oid}",row["title"],f"{row['size']} / {row['color']} × {row['quantity']}",
+           f"Jami: {shop.money(total)} · {statuses[row['status']]}",
+           f"\n👤 Mijoz Telegram ID: {row['uid']}", "Yetkazish ma’lumoti: "+(shop.setting(f"fulfill:delivery:{oid}") or "Mijozdan kutilmoqda.")]
+    cost=row["actual_cost"]
+    if cost is not None:
+        lines.extend([f"\nJami haqiqiy xarajat: {shop.money(cost)}",f"Sotuv − kiritilgan xarajat: {shop.money(total-cost)}"])
+    else:
+        lines.append("\nJami xarajat: hali kiritilmagan.")
+    rows=[({"text":"👤 Mijoz profili","url":f"tg://user?id={row['uid']}"},)]
+    if items:
+        lines.append("\n🇨🇳 CJ mahsulotlari · saqlangan aniq variantlar")
+        for i,item in enumerate(items,1):
+            lines.extend([f"{i}. {item.get('name') or 'CJ mahsuloti'} · ×{row['quantity']}",
+                          f"Variant: {item['option']} · saqlangan narx: {item.get('usd') or '—'} USD",
+                          f"PID: {item['pid']} · VID: {item['vid']}"])
+            if item.get("sku"): lines.append("SKU: "+item["sku"])
+            if item.get("variant_sku"): lines.append("Variant SKU: "+item["variant_sku"])
+            url=product_url(item)
+            if url: rows.append(({"text":f"🔗 CJ mahsulotini ochish{(' '+str(i)) if len(items)>1 else ''}","url":url},))
+        rows.append(({"text":"CJ bosh sahifasi (SKU bo‘yicha qidirish)","url":CJ_HOME},))
+        lines.append("\nCJ buyurtma raqami: "+(data.get("order_ref") or "Kiritilmagan"))
+        lines.append("CJ tracking: "+(data.get("tracking") or "Kiritilmagan"))
+        if row["status"] in OPEN:
+            lines.append("Manzil: tasdiqlangan Xitoy kargo ombori. Joriy narx, aniq variant, mavjudlik, ombor va mijoz to‘lovini xariddan oldin tekshiring. Bot xarid qilmaydi.")
+            if row["status"]!="yangi":
+                rows.append((shop.button("✏️ CJ buyurtma raqamini tahrirlash" if data.get("order_ref") else "📦 CJ’dan buyurtma berdim",f"acjref:{oid}"),))
+                if data.get("order_ref"):
+                    rows.append((shop.button("🚚 CJ tracking kiritish",f"acjtrack:{oid}"),))
+    else:
+        lines.append("\nCJ manbasi bog‘lanmagan yoki to‘liq emas. Mahsulotni qo‘lda tekshiring; taxminiy bog‘lanish berilmaydi.")
+    lines.append("\nHolatni faqat haqiqiy jarayonga mos yangilang. Mijozdan to‘lov avtomatik olinmaydi.")
+    actions={"qabul":"✅ Buyurtmani qabul qilish","yolda":"🚚 Yo‘lga chiqdi","tayyor":"📍 Yetkazishga tayyor","yetkazildi":"✅ Yetkazildi","bekor":"❌ Bekor qilish"}
+    status_codes=("qabul","yolda","tayyor","yetkazildi","bekor")
+    rows.extend((shop.button(actions[s],f"astatus:{oid}:{i}"),) for i,s in enumerate(status_codes) if s in next_states[row["status"]])
+    rows.extend([(shop.button("💰 Jami xarajat kiritish",f"acost:{oid}"),),(shop.button("‹ Buyurtmalar","aorders:0"),)])
+    return shop.send(shop.admin,"\n".join(lines),reply_markup=shop.keys(*rows),disable_web_page_preview=True)
+
+
+def prompt(shop, row, action):
+    if row["status"] not in OPEN or row["status"]=="yangi" or not order_source(shop,row):
+        return shop.send(shop.admin,"Avval buyurtmani qabul qiling va CJ manbasini tekshiring.")
+    oid=row["id"]
+    if action=="acjtrack" and not state(shop,oid).get("order_ref"):
+        return shop.send(shop.admin,"Avval CJ buyurtma raqamini kiriting.")
+    mode="cjref" if action=="acjref" else "cjtrack"
+    shop.panel_step=(mode,oid)
+    label="CJ’da haqiqatda buyurtma berganingizdan keyin uning raqamini" if mode=="cjref" else "CJ’dan berilgan kuzatuv raqamini"
+    return shop.send(shop.admin,label+" yozing. Bir nechta bo‘lsa, vergul bilan ajrating. Hech qanday xarid yoki to‘lov bajarilmaydi.",
+                     reply_markup=shop.keys((shop.button("‹ Bekor qilish",f"aorder:{oid}"),)))
+
+
+def input_reference(shop,oid,mode,body,statuses,next_states):
+    row=shop.db.execute("SELECT * FROM orders WHERE id=?",(oid,)).fetchone()
+    if not row or row["status"] not in OPEN or row["status"]=="yangi" or not order_source(shop,row):
+        return shop.send(shop.admin,"Bu buyurtmani hozir tahrirlab bo‘lmaydi.")
+    data=state(shop,oid)
+    if mode=="cjtrack" and not data.get("order_ref"):
+        return shop.send(shop.admin,"Avval CJ buyurtma raqamini kiriting.")
+    if len(body)>240 or not REFERENCE.fullmatch(body):
+        shop.panel_step=(mode,oid)
+        return shop.send(shop.admin,"Raqam va lotin harflaridan foydalaning. Bir nechta raqamni vergul bilan ajrating.",reply_markup=shop.keys((shop.button("‹ Bekor qilish",f"aorder:{oid}"),)))
+    value=", ".join(s.strip() for s in body.split(","))
+    data["order_ref" if mode=="cjref" else "tracking"]=value
+    save_state(shop,oid,data)
+    return card(shop,row,statuses,next_states)
+
+
+def remind(shop, now=None):
+    """At most one private grouped reminder per 24h, only if new orders are waiting."""
+    now=int(time.time()) if now is None else now
+    last=int(shop.setting("fulfill:reminder:last","0"))
+    if last and last>now-86400:
+        return
+    row=shop.db.execute("SELECT id FROM orders WHERE status='yangi' AND created>0 AND created<=? ORDER BY created LIMIT 1",(now-7200,)).fetchone()
+    if not row: return
+    shop.set_setting("fulfill:reminder:last",now)
+    shop.best_effort(shop.admin,"🔔 Ko‘rib chiqilmagan buyurtmalar bor. Boshqaruvdan tekshiring. Alloh ishlaringizga baraka bersin!",
+                     reply_markup=shop.keys((shop.button("📦 Buyurtmalar","aorders:0"),)))

@@ -63,7 +63,7 @@ def resolve(shop,items,client,config,fx):
         v=next((v for v in fresh['variants'] if v['vid']==item['vid']),None)
         if not v or not v.get('photo') or ap.options(v,fresh['title'])!=(item['category'],item['size'],item['color']) or shop.setting('cj:published:'+item['vid']):
             raise cj.CJError('Aniq variant o‘zgardi yoki e’lon qilingan. Qayta tanlang.')
-        current.append({**item,'variant':v,'title':d['ai']['title'][:48]+' · '+item['color']+' '+item['size'],'description':d['ai']['description'],'season':d['season']})
+        current.append({**item,'variant':v,'supplier_name':fresh['title'],'supplier_sku':fresh.get('sku',''),'title':d['ai']['title'][:48]+' · '+item['color']+' '+item['size'],'description':d['ai']['description'],'season':d['season']})
     if len({x['audience'] for x in current})!=1: raise cj.CJError('To‘plam mos emas.')
     singles,total,discount=prices(current,config,fx)
     for i,p in zip(current,singles): i['price']=p
@@ -111,7 +111,7 @@ def approve(shop,ident,source,client):
             ids.append(pid)
             put(shop,'cj:published:'+item['vid'],pid)
             put(shop,'description:'+str(pid),item['description'])
-            put(shop,'cj:product:'+str(pid),json.dumps({'pid':item['pid'],'vid':item['vid'],'supplier':item['variant'],'exchange':q['fx'],**q['tariff']}))
+            put(shop,'cj:product:'+str(pid),json.dumps({'pid':item['pid'],'vid':item['vid'],'supplier':item['variant'],'name':item['supplier_name'],'sku':item['supplier_sku'],'exchange':q['fx'],**q['tariff']}))
         season=cj_ai.SEASONS[q['items'][0]['season']][0]
         title=season+' · '+('Erkaklar' if q['items'][0]['audience']=='men' else 'Ayollar')+' to‘liq obrazi'
         sizes=' / '.join(x['size'] for x in q['items'])

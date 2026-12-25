@@ -11,6 +11,7 @@ import web_orders
 import cj_import
 import customer_profile
 import admin_ui
+import fulfillment
 from storage import Postgres
 from catalog_web import make_http, CATEGORIES
 from urllib.parse import urlsplit
@@ -365,7 +366,7 @@ class Shop:
         if action in ("awcat","awskip","awconfirm"):
             if uid != self.admin: return
             return admin_ui.wizard_callback(self,action,int(value),extras,update["update_id"])
-        if action.startswith("a") and action in ("aprods","aorders","aprod","aorder","astatus","acost","aprice","asale","aphoto","ahide","ahideok"):
+        if action.startswith("a") and action in ("aprods","aorders","aprod","aorder","astatus","acost","aprice","asale","aphoto","ahide","ahideok","acjref","acjtrack"):
             if uid != self.admin: return
             self.panel_step = None
             self.add_wizard = None
@@ -476,18 +477,19 @@ class Shop:
             return self.show_choices(uid, new, p)
         if action == "ok" and draft["step"] == "confirm":
             ref = num * 10 if self.relay else None
-            if ref and not self.forward_request(uid, f"#{ref} {p['title']} · {draft['size']}/{draft['color']} · {self.money(p['price'])}"):
+            if ref and not self.persistent and not self.forward_request(uid, f"#{ref} {p['title']} · {draft['size']}/{draft['color']} · {self.money(p['price'])}",[ref]):
                 return
             with self.db:
                 cur = self.db.execute("INSERT INTO orders(id,uid,product,title,price,size,color,nonce,created)"
                     " VALUES(?,?,?,?,?,?,?,?,?) RETURNING id", (ref, uid, p["id"], p["title"], p["price"],
                     draft["size"], draft["color"], num,int(time.time())))
                 oid = cur.fetchone()["id"]
+                fulfillment.snapshot(self,oid,p["id"],draft["size"],draft["color"])
                 self.db.execute("DELETE FROM drafts WHERE uid=?", (uid,))
-            if not self.relay:
+            if not self.relay or self.persistent:
                 self.best_effort(self.admin, (f"🛍 Yangi buyurtma #{oid}\n{p['title']} · {self.money(p['price'])}\n"
                                          f"{draft['size']} / {draft['color']}\n/orders"),
-                reply_markup=self.keys(({"text": "Mijoz profili", "url": f"tg://user?id={uid}"},)))
+                reply_markup=fulfillment.notice_keys(self,uid,[oid]))
             self.receipt(uid, f"✅ Buyurtmangiz qabul qilindi!\n\n"
                 f"📋 Buyurtma raqami: #{oid}\n"
                 f"🛍 {p['title']}\n📏 {draft['size']}  ·  🎨 {draft['color']}\n"
@@ -688,9 +690,9 @@ class Shop:
                 return self.send(self.admin, "Holat saqlandi, lekin mijozga xabar yetkazilmadi.")
             return self.send(self.admin, f"Buyurtma #{oid} yangilandi.")
 
-    def forward_request(self, uid, detail):
+    def forward_request(self, uid, detail, ids=()):
         try:
-            self.send(self.admin, f"🛍 Yangi buyurtma\n{detail}\n\n/reply {uid} javob\n/orders")
+            self.send(self.admin, f"🛍 Yangi buyurtma\n{detail}\n\n/reply {uid} javob\n/orders",reply_markup=fulfillment.notice_keys(self,uid,ids))
             return True
         except TelegramError:
             self.send(uid, "Yetkazilganini tasdiqlay olmadik. /ask orqali aniqlashtiring.")
@@ -752,6 +754,12 @@ class Shop:
                 if isinstance(step,tuple):
                     action,ident=step
                     if action=="wizard": return admin_ui.wizard_input(self,ident,body,msg)
+                    if action in ("cjref","cjtrack"): return fulfillment.input_reference(self,ident,action,body,STATUSES,NEXT)
+                    if action=="cost":
+                        customer_profile.set_cost(self,str(ident)+" "+body)
+                        row=self.db.execute("SELECT * FROM orders WHERE id=?",(ident,)).fetchone()
+                        if row: return fulfillment.card(self,row,STATUSES,NEXT)
+                        return
                     return self.admin_command("/"+action,str(ident) + (" "+body if action!="photo" else ""),msg,update["update_id"])
                 if step==36:
                     try: return cj_import.auto_settings(self,"price "+body,compact=True)
@@ -796,7 +804,9 @@ class Shop:
             if cmd == "/delivery":
                 if len(info)<10 or len(re.findall(r"[0-9]",info))<7:
                     return self.send(uid,"/delivery " + oid + " telefon, manzil va ixtiyoriy izoh")
-                return self.contact(uid, f"📍 #{oid} · " + info[:600])
+                fulfillment.store_delivery(self,order,info)
+                self.best_effort(self.admin,f"📍 Buyurtma #{oid} · yetkazish ma’lumoti yangilandi.",reply_markup=fulfillment.notice_keys(self,uid,[oid]))
+                return self.send(uid,"Yetkazish ma’lumotingiz saqlandi. Jazakallohu xayran! 🤍")
             if order["status"] != "yangi":
                 return self.send(uid,"Tasdiqlangan buyurtma uchun /ask orqali bog‘laning.")
             try:
@@ -965,6 +975,7 @@ def main():
         LOG.info("DonWear started. Press Ctrl+C to stop.")
         pending = True
         poll_conflicts = 0
+        next_reminder_check = 0
         while not shutting_down:
             try:
                 if not url or pending:
@@ -975,6 +986,15 @@ def main():
                 updates = api.call("getUpdates", offset=offset, timeout=20,
                                    allowed_updates=["message", "callback_query", "channel_post", "edited_channel_post"])
                 poll_conflicts = 0
+                now = int(time.time())
+                if now >= next_reminder_check:
+                    next_reminder_check = now + 1800
+                    try:
+                        fulfillment.remind(shop,now)
+                    except Exception as exc:
+                        LOG.warning("Order reminder check failed: %s",type(exc).__name__)
+                    finally:
+                        if url: db.close()
             except TelegramError as exc:
                 if exc.code == 409:
                     poll_conflicts += 1

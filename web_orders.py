@@ -2,6 +2,7 @@
 import json
 import re
 import time
+import fulfillment
 
 
 def migrate(db):
@@ -93,10 +94,10 @@ def confirm(shop, uid, nonce, cancel=False):
         with shop.db:
             shop.db.execute("DELETE FROM web_drafts WHERE uid=? AND nonce=?", (uid, nonce))
         return shop.send(uid, "Mahsulot yoki narx o‘zgardi. Saytni yangilab, savatni yana oching.")
-    if shop.relay:
+    if shop.relay and not shop.persistent:
         summary = "\n".join(f"#{nonce*10+n} {i['title']} · {i['size']}/{i['color']} × {i['quantity']} · "
                              f"{shop.money(i['price']*i['quantity'])}" for n,i in enumerate(items,1))
-        if not shop.forward_request(uid, summary):
+        if not shop.forward_request(uid, summary,[nonce*10+n for n in range(1,len(items)+1)]):
             return
     received = []
     with shop.db:
@@ -105,15 +106,17 @@ def confirm(shop, uid, nonce, cancel=False):
             cur = shop.db.execute("INSERT INTO orders(id,uid,product,title,price,size,color,nonce,quantity,created)"
                  " VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING id", (nonce*10+pos if shop.relay else None,uid, i["id"], i["title"], i["price"],
                  i["size"], i["color"], -(nonce * 10 + pos), i["quantity"],int(time.time())))
-            received.append(f"#{cur.fetchone()['id']}")
+            oid=cur.fetchone()["id"]
+            fulfillment.snapshot(shop,oid,i["id"],i["size"],i["color"])
+            received.append(f"#{oid}")
         ids = ", ".join(received)
         shop.db.execute("INSERT INTO web_receipts VALUES(?,?,?)", (uid, nonce, ids))
         shop.db.execute("DELETE FROM web_drafts WHERE uid=? AND nonce=?", (uid, nonce))
     lines = [f"{oid} {i['title']} · {i['size']}/{i['color']} × {i['quantity']}"
              for oid, i in zip(received, items)]
-    if not shop.relay:
+    if not shop.relay or shop.persistent:
         shop.best_effort(shop.admin, "🛍 Saytdan yangi buyurtma\n" + "\n".join(lines) + "\n/orders",
-                     reply_markup=shop.keys(({"text": "Mijoz profili", "url": f"tg://user?id={uid}"},)))
+                     reply_markup=fulfillment.notice_keys(shop,uid,[int(x[1:]) for x in received]))
     total = sum(i["price"] * i["quantity"] for i in items)
     detail = "\n".join(f"{i['title']} · {i['size']}/{i['color']} × {i['quantity']}" for i in items)
     shop.receipt(uid, f"✅ Buyurtmangiz qabul qilindi!\n\n📋 Raqam(lar): {ids}\n"

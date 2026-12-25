@@ -3,10 +3,11 @@ import json
 import re
 import time
 import cj_ai
+import fulfillment
 
 SECTIONS = {
     24: ("🛍 Mahsulotlar", "Mahsulot qo‘shing yoki mavjud mahsulotni tanlab tahrirlang."),
-    25: ("📦 Buyurtmalar", "Buyurtmani tanlang, holatini yangilang yoki haqiqiy xarajatni kiriting."),
+    25: ("📦 Buyurtmalar", "Buyurtmani oching: mijoz, CJ manbasi, buyurtma raqami, tracking, holat va xarajat."),
     26: ("🤖 AI va Xitoydan import", "Mavsum, auditoriya, AI va kargo sozlamalarini boshqaring."),
     27: ("💰 Moliya", "Hisobot, savdo ustamasi va haqiqiy xarajatlar."),
     28: ("📣 Telegram kanal", "Kanalga e’lonlar va avtomatik post sozlamalari."),
@@ -73,7 +74,7 @@ def listing(shop, orders, page=0):
     rows = shop.db.execute(f"SELECT * FROM {table}{where} ORDER BY id DESC LIMIT 9 OFFSET ?", (page*8,)).fetchall()
     act = "aorder" if orders else "aprod"
     pageact = "aorders" if orders else "aprods"
-    buttons = [(shop.button(f"{r['title'][:28]} · {shop.money(r['price'])}", f"{act}:{r['id']}"),) for r in rows[:8]]
+    buttons = [(shop.button((f"#{r['id']} · " + ("🔔 " if r["status"]=="yangi" else "") if orders else "")+f"{r['title'][:23]} · {shop.money(r['price'])}", f"{act}:{r['id']}"),) for r in rows[:8]]
     nav = []
     if page: nav.append(shop.button("‹ Oldingi", f"{pageact}:{page-1}"))
     if len(rows)>8: nav.append(shop.button("Keyingi ›", f"{pageact}:{page+1}"))
@@ -86,18 +87,21 @@ def item(shop, action, ident, extras, source, STATUSES, NEXT):
     if action in ("aprods","aorders"):
         if extras: return
         return listing(shop, action=="aorders", ident)
-    if action in ("aorder","astatus","acost"):
+    if action in ("aorder","astatus","acost","acjref","acjtrack"):
         row = shop.db.execute("SELECT * FROM orders WHERE id=?", (ident,)).fetchone()
         if not row: return shop.send(shop.admin, "Buyurtma topilmadi.")
         if action=="astatus":
             if len(extras)!=1 or not 0 <= int(extras[0]) < len(STATUS_CODES): return
-            return shop.admin_command("/status", f"{ident} {STATUS_CODES[int(extras[0])]}", {}, source)
+            shop.admin_command("/status", f"{ident} {STATUS_CODES[int(extras[0])]}", {}, source)
+            row=shop.db.execute("SELECT * FROM orders WHERE id=?",(ident,)).fetchone()
+            return fulfillment.card(shop,row,STATUSES,NEXT)
         if action=="acost":
             shop.panel_step=("cost", ident)
             return shop.send(shop.admin, "Buyurtmaning barcha donalari uchun jami haqiqiy xarajatni so‘mda yozing.", reply_markup=shop.keys((shop.button("‹ Bekor qilish",f"aorder:{ident}"),)))
-        buttons=[(shop.button(STATUSES[s], f"astatus:{ident}:{i}"),) for i,s in enumerate(STATUS_CODES) if s in NEXT[row["status"]]]
-        buttons.extend([(shop.button("💰 Xarajat kiritish",f"acost:{ident}"),),(shop.button("‹ Buyurtmalar","aorders:0"),)])
-        return shop.send(shop.admin, f"📦 Buyurtma #{row['id']}\n{row['title']}\n{row['size']} / {row['color']} ×{row['quantity']}\n{shop.money(row['price'])} · {STATUSES[row['status']]}\n\nYangi holatni tanlang:", reply_markup=shop.keys(*buttons))
+        if extras: return
+        if action in ("acjref","acjtrack"):
+            return fulfillment.prompt(shop,row,action)
+        return fulfillment.card(shop,row,STATUSES,NEXT)
     row=shop.product(ident)
     if not row: return shop.send(shop.admin, "Mahsulot topilmadi yoki yashirilgan.")
     if action=="aprod":

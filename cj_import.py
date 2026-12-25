@@ -121,6 +121,8 @@ class Client:
             photo=v.get("variantImage") or data.get("bigImage") or ""
             result["variants"].append({"vid":str(v["vid"]),"option":text(v.get("variantKey") or v.get("variantNameEn"),100),
                 "usd":str(cost),"grams":str(grams),"photo":photo if valid_photo(photo) else ""})
+            if v.get("variantSku"):
+                result["variants"][-1]["sku"]=text(v["variantSku"],100)
         if not result["title"] or not result["variants"]:
             raise CJError("Xitoydagi variant narxi yoki vazni yetishmaydi.")
         return result
@@ -504,7 +506,7 @@ def admin_command(shop, cmd, arg, source):
                         (product_id,title,price,json.dumps([size]),json.dumps([color]),photo,category,post,source))
                 ident=cur.fetchone()["id"]
                 shop.db.execute("INSERT INTO settings VALUES(?,?)",(key,str(ident)))
-                shop.db.execute("INSERT INTO settings VALUES(?,?)",("cj:product:"+str(ident),json.dumps({"pid":pid,"vid":vid,"supplier":variant,"exchange":fx,"cargo":cargo,"domestic":domestic,"margin":margin})))
+                shop.db.execute("INSERT INTO settings VALUES(?,?)",("cj:product:"+str(ident),json.dumps({"pid":pid,"vid":vid,"supplier":variant,"name":data["title"],"sku":data.get("sku",""),"exchange":fx,"cargo":cargo,"domestic":domestic,"margin":margin})))
             return shop.send(shop.admin,f"Mahsulot #{ident} katalogga qo‘shildi: {shop.money(price)}. Kanal: "+("navbatda" if post=="queued" else "o‘chiq")+".")
     except CJError as exc:
         return shop.send(shop.admin,str(exc))
