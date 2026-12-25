@@ -129,7 +129,7 @@ class WatchTests(unittest.TestCase):
             context=Mock()
             context.__enter__=Mock(return_value=reply)
             context.__exit__=Mock()
-            with patch.object(client.opener,"open",return_value=context):
+            with patch.object(client.opener,"open",return_value=context),patch("cj_import.reserve_cj_call",return_value=True):
                 client.last=0
                 with self.assertRaises(cj_import.CJUnavailable) as exc: client.inspect("P1")
                 self.assertEqual(exc.exception.reason,reason)
