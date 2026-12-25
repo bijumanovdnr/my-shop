@@ -6,6 +6,7 @@ import os
 import re
 import time
 import urllib.request
+import urllib.error
 import urllib.parse
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
 
@@ -21,6 +22,12 @@ MAX_RETAINED_DRAFTS = 72
 
 class CJError(Exception):
     pass
+
+class CJUnavailable(CJError):
+    """Explicit supplier response, not inferred from a network error."""
+    def __init__(self,reason):
+        self.reason=reason
+        super().__init__("CJ mahsuloti topilmadi yoki sotuvdan olingan.")
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
@@ -82,10 +89,20 @@ class Client:
         try:
             with self.opener.open(req, timeout=12) as response:
                 obj = json.loads(response.read(4_000_001))
+        except urllib.error.HTTPError as err:
+            # Only an explicit documented product error, never HTTP 404 alone.
+            if route=="product/query" and err.code in (400,404):
+                try: code=json.loads(err.read(8192)).get("code")
+                except (ValueError,AttributeError,OSError): code=None
+                if code in (1602001,1602002):
+                    raise CJUnavailable("removed" if code==1602002 else "not_found") from None
+            raise CJError("CJ serveriga ulanishda xatolik.") from None
         except Exception:
             raise CJError("CJ serveriga ulanishda xatolik.") from None
         if not isinstance(obj,dict) or obj.get("code") != 200 or obj.get("result") is not True:
             code = obj.get("code") if isinstance(obj,dict) else None
+            if route=="product/query" and code in (1602001,1602002):
+                raise CJUnavailable("removed" if code==1602002 else "not_found")
             raise CJError("CJ so‘rovi rad etildi (kod " + (str(code) if isinstance(code,int) else "?") + ").")
         return obj.get("data")
 
@@ -109,6 +126,9 @@ class Client:
         data = self.request("product/query", {"pid":pid,"countryCode":"CN"})
         if not isinstance(data,dict) or str(data.get("pid")) != pid:
             raise CJError("Mahsulot topilmadi.")
+        status=data.get("status")
+        if type(status) in (int,str) and str(status).isdigit() and str(status)!="3":
+            raise CJUnavailable("not_listed")
         result = {"pid":pid,"title":text(data.get("productNameEn"),160),"sku":text(data.get("productSku"),100),"variants":[]}
         for v in data.get("variants") or []:
             if not isinstance(v,dict) or not PID.fullmatch(str(v.get("vid",""))):
@@ -126,6 +146,30 @@ class Client:
         if not result["title"] or not result["variants"]:
             raise CJError("Xitoydagi variant narxi yoki vazni yetishmaydi.")
         return result
+
+    def inspect(self,pid):
+        """Same product/query route as detail, preserve availability evidence."""
+        if not PID.fullmatch(pid): raise CJError("CJ mahsulot ID noto‘g‘ri.")
+        data=self.request("product/query",{"pid":pid,"countryCode":"CN"})
+        if not isinstance(data,dict) or str(data.get("pid"))!=pid:
+            raise CJError("CJ nazorati: javob noaniq.")
+        status=data.get("status")
+        if type(status) in (int,str) and str(status).isdigit() and str(status)!="3":
+            return {"availability":"not_listed","variants":{}}
+        rows=data.get("variants")
+        if not isinstance(rows,list): raise CJError("CJ nazorati: variant javobi noaniq.")
+        from cj_watch import decimal
+        result={}
+        for v in rows:
+            if not isinstance(v,dict) or not PID.fullmatch(str(v.get("vid",""))):
+                raise CJError("CJ nazorati: variant javobi noaniq.")
+            # Explicit CN inventory quantities only, including factory stock.
+            cn=[r for r in v["inventories"] if isinstance(r,dict) and r.get("countryCode")=="CN"] if isinstance(v.get("inventories"),list) else []
+            zero=bool(cn) and all(type(r.get("totalInventory")) is int and r["totalInventory"]==0 for r in cn)
+            result[str(v["vid"])]={"usd":decimal(v.get("variantSellPrice")),
+                "grams":decimal(v.get("packingWeight") or v.get("variantWeight") or data.get("packingWeight")),
+                "option":text(v.get("variantKey") or v.get("variantNameEn"),100),"cn_zero":zero}
+        return {"availability":"found","variants":result}
 
 def save_draft(shop,data):
     shop.set_setting("cj:draft:"+data["pid"],json.dumps(data,ensure_ascii=False))
@@ -209,6 +253,8 @@ def batch(store, client, now):
         fx = ""
     import cj_ai
     import cj_approval
+    import cj_watch
+    monitored=cj_watch.run(store,client,now,min(cj_watch.MAX_WATCH,MAX_DETAILS))
     selected=cj_ai.season(store)
     audience=cj_ai.audience(store)
     terms=cj_ai.search_terms(store,selected,now)
@@ -224,7 +270,7 @@ def batch(store, client, now):
         # Empty pages cycle back to the first page next time; do not issue extra queries.
         store.set_setting(page_key, page+1 if items and page<4 else 1)
         hits.append((group,items))
-    fresh={}; attempted=set()
+    fresh={}; attempted=set(monitored)
     for index in range(5):
         for group,items in hits:
             if index >= len(items) or len(attempted)>=MAX_DETAILS: continue
@@ -271,10 +317,10 @@ def batch(store, client, now):
     # Prioritize valid, ready reviews; retain unreviewed drafts for later budget slots.
     ordered=sorted(drafts.values(),key=lambda d:(bool(d.get("ai",{}).get("score",0)>=70),d.get("updated",0)),reverse=True)[:MAX_RETAINED_DRAFTS]
     collected={d["pid"]:len(d["variants"]) for d in ordered}
-    store.set_setting("cj:batch",json.dumps({"season":selected,"audience":audience,"time":now,"fx":fx,"tariff":tariff,"products":collected,"reviewed":reviewed,"new_products":len(fresh)}))
+    store.set_setting("cj:batch",json.dumps({"season":selected,"audience":audience,"time":now,"fx":fx,"tariff":tariff,"products":collected,"reviewed":reviewed,"new_products":len(fresh),"monitored":len(monitored)}))
     store.set_setting("cj:next",now+6*3600)
-    LOG.info("CJ batch OK products=%s variants=%s new=%s reviewed=%s exchange=%s priced=%s",
-             len(collected),sum(collected.values()),len(fresh),reviewed,bool(fx),bool(tariff and fx))
+    LOG.info("CJ batch OK products=%s variants=%s new=%s reviewed=%s monitored=%s exchange=%s priced=%s",
+             len(collected),sum(collected.values()),len(fresh),reviewed,len(monitored),bool(fx),bool(tariff and fx))
 
 
 def startup_probe(db_url, api=None, admin=None):
@@ -282,6 +328,7 @@ def startup_probe(db_url, api=None, admin=None):
     from storage import Postgres
     db=Postgres(db_url)
     class Store:
+        def __init__(self): self.db=db
         def setting(self,k,default=""):
             row=db.execute("SELECT value FROM settings WHERE key=?",(k,)).fetchone()
             return row["value"] if row else default
@@ -326,22 +373,14 @@ def startup_probe(db_url, api=None, admin=None):
                 report=json.loads(current or "{}")
                 if report.get("reviewed"):
                     api.call("sendMessage",chat_id=admin,text=f"🤖 DON WEAR: {report['reviewed']} ta yangi mahsulot AI bahosini oldi. Tavsiyalar bo‘limida ko‘ring. Hech narsa e’lon qilinmadi.",reply_markup={"inline_keyboard":[[{"text":"✨ AI tavsiyalari","callback_data":"manage:14"}]]})
-                for pid in report.get("products",{}):
-                    fresh=json.loads(store.setting("cj:draft:"+pid,"{}"))
-                    for v in fresh.get("variants",[]):
-                        local=store.setting("cj:published:"+v["vid"])
-                        if not local: continue
-                        old=json.loads(store.setting("cj:product:"+local,"{}")).get("supplier",{})
-                        if not old: continue
-                        observed=json.dumps([v["usd"],v["grams"]])
-                        key="cj:observed:"+v["vid"]
-                        baseline=json.dumps([old.get("usd"),old.get("grams")])
-                        if observed != store.setting(key,baseline):
-                            api.call("sendMessage",chat_id=admin,text=f"⚠️ CJ mahsulot #{local}: narx yoki vazn o‘zgardi. CJ: ${v['usd']} · {v['grams']} g. Saytdagi narx o‘zgarmadi. /price orqali tekshiring.")
-                            store.set_setting(key,observed)
         except Exception as exc:
             LOG.warning("CJ batch failed: %s", type(exc).__name__)
         finally:
+            try:
+                import cj_watch
+                cj_watch.notify_pending(store,api,admin)
+            except Exception as exc:
+                LOG.warning("CJ monitor notification failed: %s",type(exc).__name__)
             db.close()
         time.sleep(900)
 

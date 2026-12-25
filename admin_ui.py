@@ -4,6 +4,7 @@ import re
 import time
 import cj_ai
 import fulfillment
+import cj_watch
 
 SECTIONS = {
     24: ("🛍 Mahsulotlar", "Mahsulot qo‘shing yoki mavjud mahsulotni tanlab tahrirlang."),
@@ -47,7 +48,7 @@ def menu(shop, section=0):
         desc += "\nOmbor: " + ("tasdiqlangan" if warehouse else "tasdiqlanmagan")
         desc += "\n\nFaqat qoralama saralanadi. Siz tasdiqlamaguncha e’lon qilinmaydi."
         rows = [(key("✨ AI tavsiyalari", 14), key("📋 Guruh", 17)),
-                (key("🔎 Yangi qidiruv", 44),),
+                (key("🔎 Yangi qidiruv", 44), key("🔔 CJ nazorati", 45)),
                 (key("🗓 Mavsum tanlash", 8), key("👥 Auditoriya", 18)),
                 (key("Importni o‘chirish" if enabled else "Importni yoqish", 33 if enabled else 32),),
                 (key("AI ni o‘chirish" if ai else "AI ni yoqish", 35 if ai else 34),),
@@ -105,7 +106,7 @@ def item(shop, action, ident, extras, source, STATUSES, NEXT):
     row=shop.product(ident)
     if not row: return shop.send(shop.admin, "Mahsulot topilmadi yoki yashirilgan.")
     if action=="aprod":
-        return shop.send(shop.admin, f"🛍 {row['title']}\nNarxi: {shop.money(row['price'])}", reply_markup=shop.keys(
+        return shop.send(shop.admin, f"🛍 {row['title']}\nNarxi: {shop.money(row['price'])}"+cj_watch.card_status(shop,ident), reply_markup=shop.keys(
             (shop.button("💰 Narx",f"aprice:{ident}"), shop.button("🏷 Chegirma",f"asale:{ident}")),
             (shop.button("📷 Rasm qo‘shish",f"aphoto:{ident}"), shop.button("Yashirish",f"ahide:{ident}")),
             (shop.button("‹ Mahsulotlar","aprods:0"),)))

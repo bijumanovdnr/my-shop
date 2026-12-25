@@ -380,6 +380,9 @@ class Shop:
             self.add_wizard = None
             if num == 43: return admin_ui.wizard_start(self,update["update_id"])
             if num == 44: return cj_import.request_refresh(self)
+            if num == 45:
+                import cj_watch
+                return cj_watch.summary(self)
             if num in admin_ui.SECTIONS: return admin_ui.menu(self,num)
             if num in (30,31): return admin_ui.listing(self,num==31)
             if num in (32,33,34,35):
