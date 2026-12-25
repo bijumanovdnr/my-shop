@@ -1,6 +1,7 @@
 """Owner-only DON WEAR button navigation. Existing slash commands remain available."""
 import json
 import re
+import time
 import cj_ai
 
 SECTIONS = {
@@ -40,10 +41,12 @@ def menu(shop, section=0):
         desc += "\nKimlar uchun: " + cj_ai.AUDIENCES[cj_ai.audience(shop)]
         desc += "\nImport: " + ("yoqilgan" if enabled else "o‘chirilgan")
         desc += "\nAI: " + (("yoqilgan" if ai else "o‘chirilgan") if cj_ai.configured() else "kalit sozlanmagan")
+        desc += "\nAI ichki limit: " + cj_ai.budget_status(shop,int(time.time())) + " · har so‘rovda 3 tagacha mahsulot"
         desc += "\nKargo: " + (f"${tariff['cargo']}/kg · Xitoy ichki ${tariff['domestic']}" if tariff else "tarif belgilanmagan")
         desc += "\nOmbor: " + ("tasdiqlangan" if warehouse else "tasdiqlanmagan")
         desc += "\n\nFaqat qoralama saralanadi. Siz tasdiqlamaguncha e’lon qilinmaydi."
         rows = [(key("✨ AI tavsiyalari", 14), key("📋 Guruh", 17)),
+                (key("🔎 Yangi qidiruv", 44),),
                 (key("🗓 Mavsum tanlash", 8), key("👥 Auditoriya", 18)),
                 (key("Importni o‘chirish" if enabled else "Importni yoqish", 33 if enabled else 32),),
                 (key("AI ni o‘chirish" if ai else "AI ni yoqish", 35 if ai else 34),),

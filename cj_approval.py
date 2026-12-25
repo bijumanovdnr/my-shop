@@ -22,13 +22,19 @@ def options(variant, name):
     if not cat: return None
     # Only exact, explicitly supplied size/color pairs; do not guess.
     value=variant.get('option','').strip().casefold()
-    parts=re.split(r'\s*[-,;/|]\s*',value)
-    if len(parts)!=2: return None
-    for size,color in (parts,parts[::-1]):
-        if (re.fullmatch(r'(?:xxs|xs|s|m|l|xl|xxl|xxxl|[2-8]xl)',size) or
-            (cat in ('pastki','oyoq') and re.fullmatch(r'[2-5][0-9]',size) or cat=='boshqa' and size in ('one size','onesize','free size'))) and color in COLORS:
-            return cat,size.upper(),COLORS[color]
-    return None
+    # Accept exact size/color labels separated by whitespace or common CJ delimiters.
+    # Reject ambiguous or compound variants; never infer a missing color or size.
+    matches=set()
+    for split in re.finditer(r'[-,;/|_]+|\s+',value):
+        left=value[:split.start()].strip(' -_,;/|')
+        right=value[split.end():].strip(' -_,;/|')
+        for size,color in ((left,right),(right,left)):
+            size=re.sub(r'\s+',' ',size)
+            color=re.sub(r'[-_\s]+',' ',color)
+            if (re.fullmatch(r'(?:xxs|xs|s|m|l|xl|xxl|xxxl|[2-8]xl)',size) or
+                (cat in ('pastki','oyoq') and re.fullmatch(r'[2-5][0-9]',size) or cat=='boshqa' and size in ('one size','onesize','free size'))) and color in COLORS:
+                matches.add((cat,size.upper(),COLORS[color]))
+    return next(iter(matches)) if len(matches)==1 else None
 
 def reject_key(pid): return 'cj:rejected:'+pid
 
@@ -52,34 +58,55 @@ def get_token(shop,ident,kind):
 def eligible(shop,d):
     return [v for v in d.get('variants',[]) if v.get('photo') and options(v,d['title']) and not shop.setting('cj:published:'+v['vid'])]
 
-def list_reviews(shop):
-    # Keep short-lived buttons out of the persistent settings table.
+def list_reviews(shop,page=0):
     now=int(time.time())
     with shop.db:
         for row in shop.db.execute("SELECT key,value FROM settings WHERE key LIKE 'cj:approval:%'").fetchall():
             if json.loads(row['value']).get('expires',0)<now:
                 shop.db.execute("DELETE FROM settings WHERE key=?",(row['key'],))
     report=json.loads(shop.setting('cj:batch','{}'))
-    rows=[]
-    if report.get('season')==cj_ai.season(shop) and report.get('audience','men')==cj_ai.audience(shop):
+    rows=[]; found=0; pending=0; scored=0; filtered=0
+    if report.get('season')==cj_ai.season(shop):
         for pid in report.get('products',{}):
+            raw=json.loads(shop.setting('cj:draft:'+pid,'{}'))
+            if not raw or raw.get('season')!=cj_ai.season(shop) or not cj_ai.matches(raw,shop): continue
+            if raw.get('updated') and raw['updated']<now-cj.DRAFT_RETENTION: continue
+            found+=1
+            if shop.setting(reject_key(pid)) or not eligible(shop,raw):
+                filtered+=1; continue
+            ai=raw.get('ai',{})
+            if ai.get('fingerprint')!=cj_ai.fingerprint(raw):
+                pending+=1; continue
+            scored+=1
             try: d=candidate(shop,pid)
             except cj.CJError: continue
-            if not eligible(shop,d): continue
             rows.append(d)
-    rows.sort(key=lambda d:d['ai']['score'],reverse=True)
+    rows.sort(key=lambda d:(-d['ai']['score'],str(d['pid'])))
+    pages=max(1,(len(rows)+5)//6)
+    page=max(0,min(page,pages-1))
     buttons=[]
     from cj_bundle import proposals
     looks=proposals(shop,rows)
-    for n,look in enumerate(looks,1):
-        t=token(shop,{'kind':'look','items':look})
-        buttons.append((shop.button('✨ Obraz '+str(n)+' · '+('Erkaklar' if look[0]['audience']=='men' else 'Ayollar')+' · '+look[0]['size']+'/'+look[2]['size'],f'cjlook:{t}'),))
-    for d in rows[:6]:
+    if page==0:
+        for n,look in enumerate(looks,1):
+            t=token(shop,{'kind':'look','items':look})
+            buttons.append((shop.button('✨ Obraz '+str(n)+' · '+('Erkaklar' if look[0]['audience']=='men' else 'Ayollar')+' · '+look[0]['size']+'/'+look[2]['size'],f'cjlook:{t}'),))
+    for d in rows[page*6:page*6+6]:
         t=token(shop,{'kind':'product','pid':d['pid'],'fingerprint':d['ai']['fingerprint']})
         buttons.append((shop.button(f"{d['ai']['score']}/100 · {d['ai']['title'][:40]}",f'cjview:{t}'),))
+    nav=[]
+    if page: nav.append(shop.button('‹ Oldingi',f'cjlist:{page-1}'))
+    if page+1<pages: nav.append(shop.button('Keyingi ›',f'cjlist:{page+1}'))
+    if nav: buttons.append(tuple(nav))
+    buttons.append((shop.button('🔎 Yangi qidiruv','manage:44'),))
     buttons.append((shop.button('📋 Birgalikda tasdiqlash','manage:17'),))
-    buttons.append((shop.button('‹ Orqaga','manage:0'),))
-    return shop.send(shop.admin,'🤖 AI tavsiyalari · '+cj_ai.SEASONS[cj_ai.season(shop)][0]+'\n'+(f'40% komplekt / 60% alohida maqsad. Hozir {len(looks)} ta komplekt, {min(6,len(rows))} ta alohida taklif. Yetarli mos variant bo‘lmasa, to‘plam majburan tuzilmaydi.\nMahsulotni tanlang, rang va o‘lchamni tekshiring.' if rows else 'Hozir tasdiqlashga tayyor tavsiya yo‘q. /cjauto orqali import holatini tekshiring.'),reply_markup=shop.keys(*buttons))
+    buttons.append((shop.button('‹ AI va import','manage:26'),))
+    summary=f"Topilgan: {found} · AI baholagan: {scored}\nTavsiya: {len(rows)} · Komplekt: {len(looks)}\nAI navbatida: {pending} · Variant/rad etilgan: {filtered}\nAI limiti: {cj_ai.budget_status(shop,now)}"
+    if rows:
+        summary+=f"\nSahifa {page+1}/{pages} · 40% komplekt / 60% alohida maqsad. Mos variantlar yetarli bo‘lmasa, komplekt majburan tuzilmaydi.\nMahsulotni tanlang, rang va o‘lchamni tekshiring."
+    else:
+        summary+='\nHozir tasdiqlashga tayyor tavsiya yo‘q. Yangi qidiruv yoki keyingi AI limitini kuting.'
+    return shop.send(shop.admin,'🤖 AI tavsiyalari · '+cj_ai.SEASONS[cj_ai.season(shop)][0]+'\n\n'+summary,reply_markup=shop.keys(*buttons))
 
 def view(shop,ident,page=0):
     item=get_token(shop,ident,'product'); d=candidate(shop,item['pid'])
@@ -98,7 +125,8 @@ def view(shop,ident,page=0):
     if start+8<len(vs) and page<99: nav.append(shop.button('Keyingi ›',f'cjview:{ident}:{page+1}'))
     if nav: rows.append(tuple(nav))
     rows.append((shop.button('❌ Rad etish',f'cjreject:{ident}'),shop.button('‹ Tavsiyalar','manage:14')))
-    caption=f"{d['ai']['title']} · {d['ai']['score']}/100\n{d['ai']['description']}\n{d['ai']['reason']}\n\nVariant tanlang. Narx keyingi oynada hisoblanadi."
+    evidence="AI rasm va katalog matnini baholadi." if d['ai'].get('visual') else "AI faqat katalog matnini baholadi; rasmni o‘zingiz tekshiring."
+    caption=f"{d['ai']['title']} · {d['ai']['score']}/100\n{d['ai']['description']}\n{d['ai']['reason']}\n{evidence}\n\nVariant tanlang. Narx keyingi oynada hisoblanadi."
     return shop.api.call('sendPhoto',chat_id=shop.admin,photo=vs[start]['photo'],caption=caption[:1000],reply_markup=shop.keys(*rows))
 
 def tariff(shop):

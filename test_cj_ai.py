@@ -99,3 +99,55 @@ class AITests(unittest.TestCase):
         self.shop.admin_command('/cjauto','audience both',{},2)
         self.assertEqual([g for _,g in cj_ai.search_terms(self.shop,'winter',0)],['men','women','men','women'])
         self.assertNotEqual(cj_ai.fingerprint({**self.data,'audience':'women'}),cj_ai.fingerprint(self.data))
+
+    def test_three_per_call_and_existing_rolling_cap(self):
+        items=[{**self.data,'pid':f'P{i}'} for i in range(25)]
+        self.ai.review_many.side_effect=lambda group:[self.ai.review.return_value for _ in group]
+        self.assertEqual(cj_ai.review_drafts(self.shop,items,100000,self.ai),24)
+        self.assertEqual(self.ai.review_many.call_count,8)
+        self.assertTrue(all(len(c.args[0])==3 for c in self.ai.review_many.call_args_list))
+        self.ai.review.assert_not_called()
+        self.assertNotIn('ai',items[-1])
+        self.assertEqual(cj_ai.review_drafts(self.shop,[items[-1]],100001,self.ai),0)
+        self.assertEqual(cj_ai.budget_status(self.shop,100001),'8/8 so‘rov (24 soat)')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM products').fetchone()[0],0)
+
+    def test_group_response_independent_images_and_mapping(self):
+        client=cj_ai.Client('dummy-key')
+        client.image=Mock(return_value={'inlineData':{'mimeType':'image/jpeg','data':'eA=='}})
+        client.generate=Mock(return_value=[{**self.ai.review.return_value,'item':i,'score':80+i} for i in (3,1,2)])
+        result=client.review_many([self.data]*3)
+        self.assertEqual([r['score'] for r in result],[81,82,83])
+        self.assertEqual([r['visual'] for r in result],[True,False,False])
+        payload=client.generate.call_args.args[0]
+        self.assertEqual(payload['generationConfig']['maxOutputTokens'],1024)
+        self.assertEqual(sum('inlineData' in p for p in payload['contents'][0]['parts']),1)
+        client.generate.return_value=[{**self.ai.review.return_value,'item':1}]*3
+        with self.assertRaises(cj_ai.AIError):
+            client.review_many([self.data]*3)
+
+    def test_group_failure_preserves_budget_and_pauses(self):
+        self.ai.review_many.side_effect=cj_ai.AILimit('limit')
+        items=[{**self.data,'pid':f'P{i}'} for i in range(6)]
+        self.assertEqual(cj_ai.review_drafts(self.shop,items,100000,self.ai),0)
+        self.assertTrue(all('ai' not in d for d in items))
+        self.assertEqual(cj_ai.budget_status(self.shop,100000),'1/8 so‘rov (24 soat)')
+        self.assertEqual(cj_ai.review_drafts(self.shop,items,100001,self.ai),0)
+        self.ai.review_many.assert_called_once()
+
+    def test_search_rotation_retention_and_manual_guard(self):
+        supplier=Mock()
+        supplier.search.side_effect=lambda term,page: [{'id':f'P{page}'}]
+        supplier.detail.side_effect=lambda pid:{**self.data,'pid':pid,'variants':[{**self.data['variants'][0],'vid':pid+'V'}]}
+        with patch('cj_ai.configured',return_value=True),patch('cj_ai.Client',return_value=self.ai),patch('cj_import.usd_rate',return_value='12500'):
+            for i in range(4):
+                now=100000+i*1800
+                self.shop.set_setting('cj:next','0')
+                cj_import.batch(self.shop,supplier,now)
+                self.assertIn(f'P{i+1}',json.loads(self.shop.setting('cj:batch'))['products'])
+            self.shop.set_setting('cj:next','0')
+            cj_import.batch(self.shop,supplier,108000)
+        self.assertEqual(len(supplier.search.call_args_list),16)
+        self.assertEqual(set(json.loads(self.shop.setting('cj:batch'))['products']),{'P1','P2','P3','P4'})
+        self.assertEqual(len(cj_import.search_runs(self.shop,108000)),4)
+        self.assertEqual(int(self.shop.setting('cj:next')),186400)

@@ -378,6 +378,7 @@ class Shop:
             self.panel_step = None
             self.add_wizard = None
             if num == 43: return admin_ui.wizard_start(self,update["update_id"])
+            if num == 44: return cj_import.request_refresh(self)
             if num in admin_ui.SECTIONS: return admin_ui.menu(self,num)
             if num in (30,31): return admin_ui.listing(self,num==31)
             if num in (32,33,34,35):
@@ -423,6 +424,10 @@ class Shop:
                 self.panel_step = num
                 return self.send(uid,prompts[num],reply_markup=self.keys((self.button("‹ Orqaga","manage:0"),)))
             return
+        if action == "cjlist" and not extras:
+            if uid != self.admin: return
+            import cj_approval
+            return cj_approval.list_reviews(self,num)
         if action in ("cjview", "cjvariant", "cjapprove", "cjreject", "cjcancel", "cjsave", "cjgroup", "cjclear", "cjlook", "cjlookok"):
             if uid != self.admin: return
             import cj_approval

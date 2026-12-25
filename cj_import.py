@@ -1,5 +1,6 @@
 """CJ supplier read-only integration. No supplier orders, payments, or automatic public posts."""
 import json
+import hashlib
 import logging
 import os
 import re
@@ -12,6 +13,11 @@ LOG = logging.getLogger("donwear")
 BASE = "https://developers.cjdropshipping.com/api2.0/v1/"
 PID = re.compile(r"[A-Za-z0-9-]{1,80}")
 CATEGORIES = {"ustki", "pastki", "oyoq", "look", "boshqa"}
+MAX_SEARCH_RUNS = 4  # rolling 24h, no more than the normal 6-hour schedule
+MIN_SEARCH_INTERVAL = 1800
+MAX_DETAILS = 12
+DRAFT_RETENTION = 7 * 86400
+MAX_RETAINED_DRAFTS = 72
 
 class CJError(Exception):
     pass
@@ -89,8 +95,9 @@ class Client:
             raise CJError("CJ access token olinmadi.")
         self.token = data["accessToken"]
 
-    def search(self, query):
-        response = self.request("product/listV2", {"keyWord":query,"page":1,"size":5,"countryCode":"CN"})
+    def search(self, query, page=1):
+        if not isinstance(page,int) or not 1<=page<=4: raise CJError("Qidiruv sahifasi noto‘g‘ri.")
+        response = self.request("product/listV2", {"keyWord":query,"page":page,"size":5,"countryCode":"CN"})
         if not isinstance(response,dict) or not isinstance(response.get("content"),list):
             raise CJError("CJ katalog javobi tushunarsiz.")
         return [p for group in response["content"] if isinstance(group,dict)
@@ -147,60 +154,126 @@ def usd_rate():
         raise CJError("USD kursini tekshiring.")
     return str(rate)
 
+def search_runs(store,now):
+    stored=store.setting("cj:search:runs","")
+    if stored:
+        runs=json.loads(stored)
+    else:
+        # Retain the last production run when upgrading from the old version.
+        last=json.loads(store.setting("cj:batch","{}")).get("time",0)
+        runs=[last] if last else []
+    return sorted(t for t in runs if t>now-86400)
+
+
+def next_search_allowed(runs,now):
+    return max(now, runs[-1]+MIN_SEARCH_INTERVAL if runs else now,
+               runs[-MAX_SEARCH_RUNS]+86400 if len(runs)>=MAX_SEARCH_RUNS else now)
+
+
+def request_refresh(shop,now=None):
+    now=int(time.time()) if now is None else now
+    back=shop.keys((shop.button("✨ Tavsiyalar","manage:14"),),(shop.button("‹ AI va import","manage:26"),))
+    if shop.setting("cj:enabled","on")!="on":
+        return shop.send(shop.admin,"Import o‘chirilgan. Avval importni yoqing.",reply_markup=back)
+    allowed=next_search_allowed(search_runs(shop,now),now)
+    if allowed>now:
+        minutes=(allowed-now+59)//60
+        return shop.send(shop.admin,f"Qidiruvni tez-tez takrorlamaymiz. Yangi qidiruvni {minutes} daqiqadan keyin so‘rashingiz mumkin.",reply_markup=back)
+    shop.set_setting("cj:next",0)
+    return shop.send(shop.admin,"🔎 Yangi qidiruv navbatga qo‘yildi. Server faol bo‘lsa odatda 15 daqiqa ichida boshlanadi. Kunlik AI va CJ chegaralari saqlanadi. Faqat qoralamalar.",reply_markup=back)
+
+
+def reserve_search(store,now):
+    if hasattr(store,"reserve_search"):
+        return store.reserve_search(now)
+    runs=search_runs(store,now)
+    allowed=next_search_allowed(runs,now)
+    if allowed>now:
+        store.set_setting("cj:next",allowed)
+        return False
+    store.set_setting("cj:search:runs",json.dumps(runs+[now]))
+    store.set_setting("cj:next",now+MIN_SEARCH_INTERVAL)
+    return True
+
+
 def batch(store, client, now):
     if store.setting("cj:enabled","on") != "on":
         return
-    if int(store.setting("cj:next","0")) > now:
+    if int(store.setting("cj:next","0")) > now or not reserve_search(store,now):
         return
-    store.set_setting("cj:next", now + 1800)
     try:
         fx = usd_rate()
     except Exception:
         fx = ""
     import cj_ai
+    import cj_approval
     selected=cj_ai.season(store)
     audience=cj_ai.audience(store)
     terms=cj_ai.search_terms(store,selected,now)
     tariff = json.loads(store.setting("cj:tariff","{}"))
-    collected = {}
-    reviewed = 0
-    hits=[(group,client.search(term.strip())[:3]) for term,group in terms]
-    for index in range(3):
+    previous=json.loads(store.setting("cj:batch","{}"))
+    hits=[]
+    for term,group in terms:
+        page_key="cj:search:page:"+hashlib.sha256((term.strip()+"|"+group).encode()).hexdigest()[:20]
+        page=int(store.setting(page_key,"1"))
+        if not 1<=page<=4: page=1
+        # Stop on supplier request errors instead of spending more quota.
+        items=client.search(term.strip(),page=page)[:5]
+        # Empty pages cycle back to the first page next time; do not issue extra queries.
+        store.set_setting(page_key, page+1 if items and page<4 else 1)
+        hits.append((group,items))
+    fresh={}; attempted=set()
+    for index in range(5):
         for group,items in hits:
-            if index >= len(items): continue
-            item=items[index]
-            pid = str(item["id"])
-            if pid in collected:
-                continue
+            if index >= len(items) or len(attempted)>=MAX_DETAILS: continue
+            pid=str(items[index]["id"])
+            if pid in attempted: continue
+            attempted.add(pid)
             try:
-                data = client.detail(pid)
-            except CJError:
+                data=client.detail(pid)
+            except CJError as err:
+                if str(err).startswith(("CJ serveriga", "CJ so‘rovi rad", "CJ access token")):
+                    raise
                 continue
-            data["season"] = selected
-            data["audience"] = group
-            data["updated"] = now
-            data["exchange"] = fx
+            data.update(season=selected,audience=group,updated=now,exchange=fx)
             if tariff and fx:
                 for v in data["variants"]:
-                    v["estimate"] = price_usz(v["usd"],v["grams"],tariff["domestic"],tariff["cargo"],fx,tariff["margin"])
-            if cj_ai.review_draft(store,data,now): reviewed += 1
-            save_draft(store,data)
-            collected[pid] = len(data["variants"])
-    if not collected:
-        raise CJError("CJ kiyim qidiruvida natija yo‘q.")
+                    try: v["estimate"]=price_usz(v["usd"],v["grams"],tariff["domestic"],tariff["cargo"],fx,tariff["margin"])
+                    except (CJError,KeyError): continue
+            fresh[pid]=data
     if cj_ai.season(store)!=selected or cj_ai.audience(store)!=audience:
-        return  # admin changed season during the import; do not show stale results
-    previous=json.loads(store.setting("cj:batch","{}"))
-    if previous.get("season")==selected and previous.get("audience","men")==audience:
+        return
+    # Keep still relevant previously reviewed products instead of replacing the list every six hours.
+    retained={}
+    if previous.get("season")==selected:
         for pid in previous.get("products",{}):
-            if pid in collected or len(collected)>=36: continue
+            if pid in fresh: continue
             d=json.loads(store.setting("cj:draft:"+pid,"{}"))
-            if d.get("updated",0)>now-86400 and d.get("season")==selected and cj_ai.matches(d,store):
-                collected[pid]=len(d.get("variants",[]))
-    store.set_setting("cj:batch",json.dumps({"season":selected,"audience":audience,"time":now,"fx":fx,"tariff":tariff,"products":collected,"reviewed":reviewed}))
+            if d.get("updated",0)>now-DRAFT_RETENTION and d.get("season")==selected and cj_ai.matches(d,store):
+                retained[pid]=d
+    drafts={**fresh,**retained}
+    if not drafts:
+        raise CJError("CJ kiyim qidiruvida natija yo‘q.")
+    # Avoid wasting a limited AI call on rejected products or variants with no exact size/color/photo.
+    candidates=[d for d in drafts.values() if not store.setting("cj:rejected:"+d["pid"]) and cj_approval.eligible(store,d)]
+    reviewed=cj_ai.review_drafts(store,candidates,now)
+    for d in fresh.values():
+        # Preserve compatible cached review even when AI is off or a limit was reached.
+        old=json.loads(store.setting("cj:draft:"+d["pid"],"{}"))
+        if "ai" not in d and old.get("ai",{}).get("fingerprint")==cj_ai.fingerprint(d):
+            d["ai"]=old["ai"]
+        save_draft(store,d)
+    for d in retained.values():
+        if d.get("ai"): store.set_setting("cj:draft:"+d["pid"],json.dumps(d,ensure_ascii=False))
+    if cj_ai.season(store)!=selected or cj_ai.audience(store)!=audience: return
+    # Prioritize valid, ready reviews; retain unreviewed drafts for later budget slots.
+    ordered=sorted(drafts.values(),key=lambda d:(bool(d.get("ai",{}).get("score",0)>=70),d.get("updated",0)),reverse=True)[:MAX_RETAINED_DRAFTS]
+    collected={d["pid"]:len(d["variants"]) for d in ordered}
+    store.set_setting("cj:batch",json.dumps({"season":selected,"audience":audience,"time":now,"fx":fx,"tariff":tariff,"products":collected,"reviewed":reviewed,"new_products":len(fresh)}))
     store.set_setting("cj:next",now+6*3600)
-    LOG.info("CJ batch OK products=%s variants=%s exchange=%s priced=%s",
-             len(collected),sum(collected.values()),bool(fx),bool(tariff and fx))
+    LOG.info("CJ batch OK products=%s variants=%s new=%s reviewed=%s exchange=%s priced=%s",
+             len(collected),sum(collected.values()),len(fresh),reviewed,bool(fx),bool(tariff and fx))
+
 
 def startup_probe(db_url, api=None, admin=None):
     if not os.environ.get("CJ_API_KEY") or not db_url: return
@@ -213,6 +286,34 @@ def startup_probe(db_url, api=None, admin=None):
         def set_setting(self,k,v):
             with db:
                 db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(k,str(v)))
+        def reserve_ai_request(self,now,cap):
+            # Persist a reservation under a row lock before the external API call.
+            now=int(time.time())
+            with db:
+                db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",("cj:ai:requests","[]"))
+                row=db.execute("SELECT value FROM settings WHERE key=? FOR UPDATE",("cj:ai:requests",)).fetchone()
+                if int(self.setting("cj:ai:pause","0"))>now or self.setting("cj:ai:enabled","on")!="on":
+                    return False
+                used=[x for x in json.loads(row["value"]) if x>now-86400]
+                if len(used)>=cap: return False
+                db.execute("UPDATE settings SET value=? WHERE key=?",(json.dumps(used+[now]),"cj:ai:requests"))
+                return True
+        def reserve_search(self,now):
+            with db:
+                # Create the guard row without forgetting the most recent pre-upgrade run.
+                seed=json.dumps(search_runs(self,now))
+                db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",("cj:search:runs",seed))
+                row=db.execute("SELECT value FROM settings WHERE key=? FOR UPDATE",("cj:search:runs",)).fetchone()
+                if self.setting("cj:enabled","on")!="on": return False
+                if int(self.setting("cj:next","0"))>now: return False
+                runs=sorted(t for t in json.loads(row["value"]) if t>now-86400)
+                allowed=next_search_allowed(runs,now)
+                if allowed>now:
+                    db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("cj:next",str(allowed)))
+                    return False
+                db.execute("UPDATE settings SET value=? WHERE key=?",(json.dumps(runs+[now]),"cj:search:runs"))
+                db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("cj:next",str(now+MIN_SEARCH_INTERVAL)))
+                return True
     while True:
         try:
             store=Store()
@@ -222,7 +323,7 @@ def startup_probe(db_url, api=None, admin=None):
             if api and admin and current!=previous:
                 report=json.loads(current or "{}")
                 if report.get("reviewed"):
-                    api.call("sendMessage",chat_id=admin,text="🤖 DON WEAR: yangi AI saralash tayyor. /cjreview orqali ko‘ring. Hech narsa e’lon qilinmadi.")
+                    api.call("sendMessage",chat_id=admin,text=f"🤖 DON WEAR: {report['reviewed']} ta yangi mahsulot AI bahosini oldi. Tavsiyalar bo‘limida ko‘ring. Hech narsa e’lon qilinmadi.",reply_markup={"inline_keyboard":[[{"text":"✨ AI tavsiyalari","callback_data":"manage:14"}]]})
                 for pid in report.get("products",{}):
                     fresh=json.loads(store.setting("cj:draft:"+pid,"{}"))
                     for v in fresh.get("variants",[]):

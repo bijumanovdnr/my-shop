@@ -91,3 +91,34 @@ class ApprovalTests(unittest.TestCase):
             self.click(1,group)
             self.click(1,group)
         self.assertEqual(self.count(),1)
+
+    def test_exact_variant_delimiters(self):
+        for raw in ('Black-M','M Black','Dark-Gray-M','M / dark gray'):
+            self.assertTrue(cj_approval.options({'option':raw},'Men coat'))
+        for raw in ('Black','M','Black-White-M','M-XL-Black'):
+            self.assertIsNone(cj_approval.options({'option':raw},'Men coat'))
+
+    def test_paginated_recommendations_owner_only(self):
+        products={}
+        for i in range(8):
+            d={**copy.deepcopy(self.raw),'pid':f'P{i+1}','season':'winter'}
+            d['variants'][0]['vid']=f'V{i+1}'
+            d['ai']={'score':95-i,'title':f'Palto {i+1}','description':'Klassik.','reason':'Mos.','visual':False,'fingerprint':cj_ai.fingerprint(d)}
+            cj_import.save_draft(self.app,d)
+            products[d['pid']]=1
+        self.app.set_setting('cj:batch',json.dumps({'season':'winter','products':products}))
+        self.msg(1,'/cjreview')
+        msg=self.api.actions[-1][1]
+        self.assertIn('Sahifa 1/2',msg['text'])
+        self.assertIn('Tavsiya: 8',msg['text'])
+        rows=msg['reply_markup']['inline_keyboard']
+        self.assertEqual(sum(r[0]['callback_data'].startswith('cjview:') for r in rows),6)
+        self.click(2,'cjlist:1')
+        self.assertNotIn('Sahifa 2/2',str(self.api.actions[-1]))
+        self.click(1,'cjlist:1')
+        msg=self.api.actions[-1][1]
+        self.assertIn('Sahifa 2/2',msg['text'])
+        self.assertEqual(sum(r[0]['callback_data'].startswith('cjview:') for r in msg['reply_markup']['inline_keyboard']),2)
+        self.click(1,self.button())
+        self.assertIn('faqat katalog matnini',self.api.actions[-1][1]['caption'])
+        self.assertEqual(self.count(),0)
