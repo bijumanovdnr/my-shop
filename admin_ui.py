@@ -3,6 +3,7 @@ import json
 import re
 import time
 import cj_ai
+import cj_import
 import fulfillment
 import cj_watch
 import payments
@@ -46,7 +47,10 @@ def menu(shop, section=0):
         desc += "\nAI: " + (("yoqilgan" if ai else "o‘chirilgan") if cj_ai.configured() else "kalit sozlanmagan")
         desc += "\nCJ ichki limit: 64 jami so‘rov / 24 soat (qo‘lda va avtomatik)."
         desc += "\nAI ichki limit: " + cj_ai.budget_status(shop,int(time.time())) + " · har so‘rovda 3 tagacha mahsulot"
-        desc += "\nKargo: " + (f"${tariff['cargo']}/kg · Xitoy ichki ${tariff['domestic']}" if tariff else "tarif belgilanmagan")
+        desc += "\nKargo: " + (f"${tariff['cargo']}/kg · Xitoy ichki ${tariff['domestic']} (taxmin)" if tariff else cj_import.cargo_label(shop))
+        if shop.setting("cj:cargo:provider"):
+            desc += "\n" + cj_import.cargo_notice(shop)
+            if not tariff: desc += "\nXitoy ichki xarajat: tasdiqlanmagan. " + shop.setting("cj:cargo:sample")
         desc += "\nOmbor: " + ("tasdiqlangan" if warehouse else "tasdiqlanmagan")
         desc += "\nXitoy ombor manzili: " + ("saqlangan" if shop.setting("cj:warehouse:address") else "kiritilmagan")
         desc += "\n\nFaqat qoralama saralanadi. Siz tasdiqlamaguncha e’lon qilinmaydi."

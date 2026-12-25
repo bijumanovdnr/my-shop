@@ -132,7 +132,7 @@ def view(shop,ident,page=0):
 def tariff(shop):
     config=json.loads(shop.setting('cj:tariff','{}'))
     if not config or shop.setting('cj:warehouse')!='ok':
-        raise cj.CJError('Avval kargo tarifi va Xitoy ombori tasdiqlanishi kerak. /cjauto price KARGO_USD_KG XITOY_USD USTAMA_FOIZ; /cjauto warehouse ok (faqat ombor qabulini tekshirgach).')
+        raise cj.CJError('Avval kargo tarifi va Xitoy ombori tasdiqlanishi kerak. Admin → AI va import: Kargo tarifi orqali haqiqiy Xitoy ichki narxini va ustamani kiriting, Ombor sozlamasida CJ yetkazishini tekshiring.')
     return config
 
 def quote(shop,ident,client):

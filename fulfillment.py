@@ -119,8 +119,13 @@ def card(shop,row,statuses,next_states):
         lines.append("\nCJ buyurtma raqami: "+(data.get("order_ref") or "Kiritilmagan"))
         lines.append("CJ tracking: "+(data.get("tracking") or "Kiritilmagan"))
         if row["status"] in OPEN:
-            warehouse=shop.setting("cj:warehouse:address") if shop.setting("cj:warehouse")=="ok" else ""
-            lines.append("Xitoy ombori: "+(warehouse or "Hali tasdiqlanmagan.")+"\nJoriy narx, aniq variant, mavjudlik, ombor va mijoz to‘lovini xariddan oldin tekshiring. Bot xarid qilmaydi.")
+            warehouse=shop.setting("cj:warehouse:address")
+            verified=shop.setting("cj:warehouse")=="ok"
+            lines.append("Xitoy ombori: "+(warehouse or "Manzil kiritilmagan.")+("\nCJ yetkazishi tasdiqlanmagan — avval checkoutda tekshiring." if not verified else ""))
+            from cj_import import cargo_label, cargo_notice
+            if shop.setting("cj:cargo:provider"):
+                lines.append(cargo_label(shop)+"\n"+cargo_notice(shop)+"\nCJ jo‘natilgach trackingni DTD botiga ham kiriting.")
+            lines.append("Joriy narx, aniq variant, mavjudlik, ombor va mijoz to‘lovini xariddan oldin tekshiring. Bot xarid qilmaydi.")
             if row["status"]!="yangi":
                 rows.append((shop.button("✏️ CJ buyurtma raqamini tahrirlash" if data.get("order_ref") else "📦 CJ’dan buyurtma berdim",f"acjref:{oid}"),))
                 if data.get("order_ref"):

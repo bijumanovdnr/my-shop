@@ -416,6 +416,46 @@ def startup_probe(db_url, api=None, admin=None):
             db.close()
         time.sleep(900)
 
+def configure_cargo(shop, address):
+    """Apply the authorized warehouse once; never expose it or reuse stale prices."""
+    address = address.strip()
+    if not address:
+        return False
+    if not 15 <= len(address) <= 600:
+        raise ValueError("Invalid cargo warehouse configuration")
+    revision = hashlib.sha256(("dtd-avia-v1\n" + address).encode()).hexdigest()
+    with shop.db:
+        # Atomic claim also prevents later restarts from undoing owner changes.
+        claim = shop.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value<>excluded.value", ("cj:cargo:revision", revision))
+        if claim.rowcount != 1:
+            return False
+        old = json.loads(shop.setting("cj:tariff", "{}"))
+        if "margin" in old and not shop.setting("cj:margin"):
+            shop.set_setting("cj:margin", old["margin"])
+        for key, value in {
+            "cj:cargo:provider": "DTD Cargo · AVIA",
+            "cj:cargo:rate": "9.49",
+            "cj:cargo:sample": "500 g kiyim, Xitoy → Xitoy: YTO $1.43 / S.F $4.83 (2–3 kun). Bu misol; SKU/manzil bo‘yicha aniq narxni CJ’da tekshiring.",
+            "cj:warehouse:address": address,
+            "cj:warehouse": "off",
+            "cj:tariff": "{}",
+        }.items():
+            shop.set_setting(key, value)
+    return True
+
+
+def cargo_label(shop):
+    provider = shop.setting("cj:cargo:provider")
+    rate = shop.setting("cj:cargo:rate")
+    return f"{provider} · ${rate}/kg (oddiy yuk)" if provider and rate else "Kargo tarifi belgilanmagan"
+
+
+def cargo_notice(shop):
+    if not shop.setting("cj:cargo:provider"):
+        return ""
+    return "DTD: 4–7 kun Xitoy omboriga kelganidan boshlab. Bir xil mahsulot 6+ ta: $11.5/kg; brend: $13/kg. CJ ichki jo‘natmasi alohida; har bir SKU va jo‘natma narxini tekshiring."
+
+
 def set_margin(shop,arg):
     """Owner-selected markup on total landed estimate, not revenue margin."""
     config=json.loads(shop.setting("cj:tariff","{}"))

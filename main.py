@@ -398,13 +398,19 @@ class Shop:
                 return cj_import.auto_settings(self,{32:"on",33:"off",34:"ai on",35:"ai off"}[num],compact=True)
             if num == 36:
                 self.panel_step=36
-                return self.send(uid,"Tasdiqlangan tariflarni 3 raqam bilan yozing: kargo $/kg, Xitoy ichki yetkazish $, ustama %. Masalan: 9.9 2 30. Bu faqat namuna, haqiqiy tarifni kiriting.",reply_markup=self.keys((self.button("‹ Bekor qilish","manage:26"),)))
+                rate=self.setting("cj:cargo:rate")
+                sample=self.setting("cj:cargo:sample")
+                markup=self.setting("cj:margin")
+                prompt="Tasdiqlangan tariflarni 3 raqam bilan yozing: kargo $/kg, Xitoy ichki yetkazish $, ustama %. Masalan: 9.9 2 30. Bu faqat namuna."
+                if rate:
+                    prompt=(cj_import.cargo_label(self)+"\n"+cj_import.cargo_notice(self)+"\n\n"+sample+"\n\nEndi CJ’da tekshirgan ichki xarajat va ustamani 2 raqam bilan yozing (yoki barcha 3 raqamni kiriting)."+("\nSaqlangan ustama: "+markup+"%; faqat ichki xarajatni bitta raqam qilib ham yuborishingiz mumkin." if markup else ""))
+                return self.send(uid,prompt,reply_markup=self.keys((self.button("‹ Bekor qilish","manage:26"),)))
             if num == 37:
                 address=self.setting("cj:warehouse:address")
-                return self.send(uid,"🏠 Xitoy kargo ombori (faqat admin)\n"+(address or "Manzil kiritilmagan.")+"\nCJ yetkazishini va TOP CARGO qabul qilishini tekshirgandan keyin tasdiqlang.",reply_markup=self.keys((self.button("✏️ Manzil kiritish","manage:46"),),(self.button("Haqiqatan tasdiqlandi","manage:38"),),(self.button("Tasdiqni bekor qilish","manage:42"),),(self.button("‹ Orqaga","manage:26"),)))
+                return self.send(uid,"🏠 Xitoy kargo ombori (faqat admin)\n"+(address or "Manzil kiritilmagan.")+"\nCJ buyurtma oynasida manzil qabul qilinishini va ichki jo‘natma mavjudligini tekshirgandan keyin tasdiqlang.",reply_markup=self.keys((self.button("✏️ Manzil kiritish","manage:46"),),(self.button("Haqiqatan tasdiqlandi","manage:38"),),(self.button("Tasdiqni bekor qilish","manage:42"),),(self.button("‹ Orqaga","manage:26"),)))
             if num == 46:
                 self.panel_step=46
-                return self.send(uid,"TOP CARGO bergan haqiqiy Xitoy ombori manzilini (qabul qiluvchi, telefon, mijoz kodi bilan) yozing. Faqat siz ko‘rasiz.",reply_markup=self.keys((self.button("‹ Bekor qilish","manage:37"),)))
+                return self.send(uid,"Kargo bergan haqiqiy Xitoy ombori manzilini (qabul qiluvchi, telefon, mijoz kodi bilan) yozing. Faqat siz ko‘rasiz.",reply_markup=self.keys((self.button("‹ Bekor qilish","manage:37"),)))
 
             if num in (38,42):
                 if num==38 and not self.setting("cj:warehouse:address"):
@@ -793,8 +799,13 @@ class Shop:
                     with self.db:
                         self.set_setting("cj:warehouse:address",body)
                         self.set_setting("cj:warehouse","off")
-                    return self.send(uid,"Manzil saqlandi. CJ va TOP CARGO qabul qilishini tekshirgach tasdiqlang.",reply_markup=self.keys((self.button("🏠 Ombor sozlamasi","manage:37"),)))
+                    return self.send(uid,"Manzil saqlandi. CJ va kargo qabul qilishini tekshirgach tasdiqlang.",reply_markup=self.keys((self.button("🏠 Ombor sozlamasi","manage:37"),)))
                 if step==36:
+                    parts=body.split()
+                    rate=self.setting("cj:cargo:rate")
+                    markup=self.setting("cj:margin")
+                    if rate and len(parts)==2: body=rate+" "+body
+                    elif rate and markup and len(parts)==1: body=rate+" "+body+" "+markup
                     try: return cj_import.auto_settings(self,"price "+body,compact=True)
                     except cj_import.CJError as exc:
                         self.panel_step=36
@@ -981,6 +992,8 @@ def main():
                 or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
                 raise SystemExit("WEB_PUBLIC_URL must be a bare public HTTPS site origin.")
         shop = Shop(db, api, int(admin), channel, me["username"], public_url, trial=trial)
+        if cj_import.configure_cargo(shop, os.environ.get("DONWEAR_CARGO_WAREHOUSE_ADDRESS", "")):
+            LOG.info("Cargo warehouse configured; CJ checkout and tariff confirmation pending.")
         inbox=telegram_webhook.Inbox(url,token) if hosted_hook else None
         if url:
             LOG.info("PostgreSQL ready. Products=%s Orders=%s",

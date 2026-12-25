@@ -20,6 +20,34 @@ class LaunchTests(unittest.TestCase):
     msg=test_main.ShopTest.msg
     click=test_main.ShopTest.click
 
+    def test_dtd_cargo_setup_idempotent_private_and_safe(self):
+        address = "Test warehouse, recipient and code TEST123"
+        self.app.set_setting("cj:tariff", json.dumps({"cargo":"8", "domestic":"0", "margin":"25"}))
+        self.app.set_setting("cj:warehouse", "ok")
+        with patch("cj_import.Client.request", side_effect=AssertionError("No calls")):
+            self.assertTrue(cj_import.configure_cargo(self.app, address))
+            self.assertEqual(self.app.setting("cj:warehouse:address"), address)
+            self.assertEqual(self.app.setting("cj:warehouse"), "off")
+            self.assertEqual(self.app.setting("cj:tariff"), "{}")
+            self.assertEqual(self.app.setting("cj:margin"), "25")
+            self.assertEqual(self.app.setting("cj:cargo:rate"), "9.49")
+            self.click(4, "manage:37")
+            self.assertNotIn(address, str(self.api.actions[-1]))
+            self.click(1, "manage:26")
+            self.assertIn("$9.49/kg", self.api.actions[-1][1]["text"])
+            self.assertIn("YTO $1.43", self.api.actions[-1][1]["text"])
+            self.click(1, "manage:37")
+            self.assertIn(address, self.api.actions[-1][1]["text"])
+            self.click(1, "manage:36")
+            self.msg(1, "2.50")
+            config=json.loads(self.app.setting("cj:tariff"))
+            self.assertEqual(config, {"cargo":"9.49", "domestic":"2.50", "margin":"25"})
+            self.click(1, "manage:38")
+            self.assertEqual(self.app.setting("cj:warehouse"), "ok")
+            self.assertFalse(cj_import.configure_cargo(self.app, address))
+            self.assertEqual(self.app.setting("cj:warehouse"), "ok")
+            self.assertEqual(json.loads(self.app.setting("cj:tariff")), config)
+
     def test_cart_delivery_survives_restart_and_payments(self):
         for name in ("Palto","Shim"):
             self.msg(1,f"/add\n{name}\n250000\nM\nQora")
