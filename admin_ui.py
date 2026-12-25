@@ -1,0 +1,174 @@
+"""Owner-only DON WEAR button navigation. Existing slash commands remain available."""
+import json
+import re
+import cj_ai
+
+SECTIONS = {
+    24: ("🛍 Mahsulotlar", "Mahsulot qo‘shing yoki mavjud mahsulotni tanlab tahrirlang."),
+    25: ("📦 Buyurtmalar", "Buyurtmani tanlang, holatini yangilang yoki haqiqiy xarajatni kiriting."),
+    26: ("🤖 AI va Xitoydan import", "Mavsum, auditoriya, AI va kargo sozlamalarini boshqaring."),
+    27: ("💰 Moliya", "Hisobot, savdo ustamasi va haqiqiy xarajatlar."),
+    28: ("📣 Telegram kanal", "Kanalga e’lonlar va avtomatik post sozlamalari."),
+    29: ("📖 Yordam", "Kerakli bo‘limni tanlang. Buyruqlarni yodlash shart emas.")
+}
+STATUS_CODES = ("qabul", "yolda", "tayyor", "yetkazildi", "bekor")
+
+
+def menu(shop, section=0):
+    shop.panel_step = None
+    shop.add_wizard = None
+    def key(label, n):
+        return shop.button(label, f"manage:{n}")
+    back = (key("‹ Boshqaruv", 0),)
+    if section == 0:
+        return shop.send(shop.admin, "⚙️ DON WEAR · Boshqaruv\n\nBismillahir rohmanir rohiym. Ishlaringizga Alloh baraka bersin! 🤍\nQaysi bo‘limni ochamiz?",
+                         reply_markup=shop.keys((key("🛍 Mahsulotlar", 24), key("📦 Buyurtmalar", 25)),
+                           (key("🤖 AI va import", 26), key("💰 Moliya", 27)),
+                           (key("📣 Kanal", 28), key("📖 Yordam", 29)),
+                           (shop.button("‹ Mijoz menyusi", "menu:0"),)))
+    title, desc = SECTIONS[section]
+    if section == 24:
+        rows = [(key("＋ Mahsulot qo‘shish", 43),), (key("🛍 Mahsulotlarim", 30),)]
+    elif section == 25:
+        rows = [(key("📦 Buyurtmalarni tanlash", 31),)]
+    elif section == 26:
+        tariff = json.loads(shop.setting("cj:tariff", "{}"))
+        enabled = shop.setting("cj:enabled", "on") == "on"
+        ai = shop.setting("cj:ai:enabled", "on") == "on"
+        warehouse = shop.setting("cj:warehouse") == "ok"
+        desc += "\n\nMavsum: " + cj_ai.SEASONS[cj_ai.season(shop)][0]
+        desc += "\nKimlar uchun: " + cj_ai.AUDIENCES[cj_ai.audience(shop)]
+        desc += "\nImport: " + ("yoqilgan" if enabled else "o‘chirilgan")
+        desc += "\nAI: " + (("yoqilgan" if ai else "o‘chirilgan") if cj_ai.configured() else "kalit sozlanmagan")
+        desc += "\nKargo: " + (f"${tariff['cargo']}/kg · Xitoy ichki ${tariff['domestic']}" if tariff else "tarif belgilanmagan")
+        desc += "\nOmbor: " + ("tasdiqlangan" if warehouse else "tasdiqlanmagan")
+        desc += "\n\nFaqat qoralama saralanadi. Siz tasdiqlamaguncha e’lon qilinmaydi."
+        rows = [(key("✨ AI tavsiyalari", 14), key("📋 Guruh", 17)),
+                (key("🗓 Mavsum tanlash", 8), key("👥 Auditoriya", 18)),
+                (key("Importni o‘chirish" if enabled else "Importni yoqish", 33 if enabled else 32),),
+                (key("AI ni o‘chirish" if ai else "AI ni yoqish", 35 if ai else 34),),
+                (key("🚚 Kargo tarifi", 36), key("💰 Ustama", 22)),
+                (key("🏠 Ombor sozlamasi", 37), key("📋 Batafsil holat", 15))]
+    elif section == 27:
+        rows = [(key("📊 Bugungi hisobot", 16),), (key("💰 Ustama foizi", 22),), (key("📦 Xarajat kiritish", 31),)]
+    elif section == 28:
+        enabled = shop.setting("autopost") == "on"
+        desc += "\n\nAvtomatik post: " + ("yoqilgan" if enabled else "o‘chirilgan")
+        rows = [(key("📋 E’lonlar holati", 3),),
+                (key("Avtopostni o‘chirish" if enabled else "Avtopostni yoqish", 40 if enabled else 39),)]
+    else:
+        desc += "\n\n🛍 Mahsulotlar — narx, chegirma, rasm, yashirish.\n📦 Buyurtmalar — holat va xarajat.\n🤖 AI — tavsiyalar, mavsum, kargo.\n💰 Moliya — ustama va hisobot.\n📣 Kanal — e’lonlar.\n\nHech qanday CJ xaridi yoki avtomatik pul yechilishi bu panel orqali bajarilmaydi."
+        rows = [(key("Texnik buyruqlar (ixtiyoriy)", 9),)]
+    return shop.send(shop.admin, title+"\n\n"+desc, reply_markup=shop.keys(*rows, back))
+
+
+def listing(shop, orders, page=0):
+    if not 0 <= page <= 10000:
+        return
+    table = "orders" if orders else "products"
+    where = "" if orders else " WHERE active=1"
+    rows = shop.db.execute(f"SELECT * FROM {table}{where} ORDER BY id DESC LIMIT 9 OFFSET ?", (page*8,)).fetchall()
+    act = "aorder" if orders else "aprod"
+    pageact = "aorders" if orders else "aprods"
+    buttons = [(shop.button(f"{r['title'][:28]} · {shop.money(r['price'])}", f"{act}:{r['id']}"),) for r in rows[:8]]
+    nav = []
+    if page: nav.append(shop.button("‹ Oldingi", f"{pageact}:{page-1}"))
+    if len(rows)>8: nav.append(shop.button("Keyingi ›", f"{pageact}:{page+1}"))
+    if nav: buttons.append(tuple(nav))
+    buttons.append((shop.button("‹ Orqaga", f"manage:{25 if orders else 24}"),))
+    return shop.send(shop.admin, ("📦 Buyurtmani tanlang" if orders else "🛍 Mahsulotni tanlang") if rows else ("Hali buyurtma yo‘q." if orders else "Hali faol mahsulot yo‘q."), reply_markup=shop.keys(*buttons))
+
+
+def item(shop, action, ident, extras, source, STATUSES, NEXT):
+    if action in ("aprods","aorders"):
+        if extras: return
+        return listing(shop, action=="aorders", ident)
+    if action in ("aorder","astatus","acost"):
+        row = shop.db.execute("SELECT * FROM orders WHERE id=?", (ident,)).fetchone()
+        if not row: return shop.send(shop.admin, "Buyurtma topilmadi.")
+        if action=="astatus":
+            if len(extras)!=1 or not 0 <= int(extras[0]) < len(STATUS_CODES): return
+            return shop.admin_command("/status", f"{ident} {STATUS_CODES[int(extras[0])]}", {}, source)
+        if action=="acost":
+            shop.panel_step=("cost", ident)
+            return shop.send(shop.admin, "Buyurtmaning barcha donalari uchun jami haqiqiy xarajatni so‘mda yozing.", reply_markup=shop.keys((shop.button("‹ Bekor qilish",f"aorder:{ident}"),)))
+        buttons=[(shop.button(STATUSES[s], f"astatus:{ident}:{i}"),) for i,s in enumerate(STATUS_CODES) if s in NEXT[row["status"]]]
+        buttons.extend([(shop.button("💰 Xarajat kiritish",f"acost:{ident}"),),(shop.button("‹ Buyurtmalar","aorders:0"),)])
+        return shop.send(shop.admin, f"📦 Buyurtma #{row['id']}\n{row['title']}\n{row['size']} / {row['color']} ×{row['quantity']}\n{shop.money(row['price'])} · {STATUSES[row['status']]}\n\nYangi holatni tanlang:", reply_markup=shop.keys(*buttons))
+    row=shop.product(ident)
+    if not row: return shop.send(shop.admin, "Mahsulot topilmadi yoki yashirilgan.")
+    if action=="aprod":
+        return shop.send(shop.admin, f"🛍 {row['title']}\nNarxi: {shop.money(row['price'])}", reply_markup=shop.keys(
+            (shop.button("💰 Narx",f"aprice:{ident}"), shop.button("🏷 Chegirma",f"asale:{ident}")),
+            (shop.button("📷 Rasm qo‘shish",f"aphoto:{ident}"), shop.button("Yashirish",f"ahide:{ident}")),
+            (shop.button("‹ Mahsulotlar","aprods:0"),)))
+    if action=="ahide":
+        return shop.send(shop.admin,"Mahsulotni katalogdan yashirasizmi? Kanal posti o‘chirilmaydi.",reply_markup=shop.keys((shop.button("Ha, yashirish",f"ahideok:{ident}"),),(shop.button("‹ Bekor qilish",f"aprod:{ident}"),)))
+    if action=="ahideok": return shop.admin_command("/hide",str(ident),{},source)
+    if action in ("aprice","asale","aphoto"):
+        shop.panel_step=(action[1:],ident)
+        return shop.send(shop.admin, "Qo‘shimcha rasmni yuboring." if action=="aphoto" else "Yangi narxni so‘mda, faqat raqam bilan yozing.",reply_markup=shop.keys((shop.button("‹ Bekor qilish", f"aprod:{ident}"),)))
+
+
+WIZARD_CATEGORIES = (("Ustki kiyim", "ustki"), ("Pastki kiyim", "pastki"),
+                     ("Oyoq kiyim", "oyoq"), ("Komplekt", "look"), ("Boshqa", "boshqa"))
+
+
+def wizard_start(shop, nonce):
+    shop.add_wizard = {"nonce": nonce, "stage": "name"}
+    shop.panel_step = ("wizard", nonce)
+    return shop.send(shop.admin, "🛍 Mahsulot qo‘shish · 1/6\nMahsulot nomini yozing.", reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
+
+
+def wizard_input(shop, nonce, body, msg):
+    w=shop.add_wizard
+    if not w or w["nonce"]!=nonce: return
+    def prompt(text, *rows, waiting=True):
+        shop.panel_step=("wizard",nonce) if waiting else None
+        return shop.send(shop.admin,text,reply_markup=shop.keys(*rows,(shop.button("‹ Bekor qilish","manage:24"),)))
+    stage=w["stage"]
+    if stage=="name":
+        if not 1<=len(body)<=85 or "\n" in body: return prompt("Nomni bitta qatorda (85 belgigacha) kiriting.")
+        w.update(name=body,stage="price")
+        return prompt("2/6 · Sotuv narxini so‘mda yozing. Masalan: 250000")
+    if stage=="price":
+        if not re.fullmatch(r"[1-9][0-9]{0,8}",body): return prompt("Narxni faqat raqam bilan yozing. Masalan: 250000")
+        w.update(price=body,stage="sizes")
+        return prompt("3/6 · O‘lchamlarni vergul bilan yozing. Masalan: S,M,L,XL")
+    if stage in ("sizes","colors"):
+        parts=[v.strip() for v in body.split(",")]
+        if not 1<=len(parts)<=10 or any(not 1<=len(v)<=20 or "\n" in v for v in parts): return prompt("1–10 ta variant, har biri 20 belgigacha. Vergul bilan ajrating.")
+        w[stage]=",".join(parts)
+        if stage=="sizes":
+            w["stage"]="colors"
+            return prompt("4/6 · Ranglarni vergul bilan yozing. Masalan: Qora,Oq")
+        w["stage"]="category"
+        return prompt("5/6 · Toifani tanlang:",*((shop.button(label,f"awcat:{nonce}:{i}"),) for i,(label,_) in enumerate(WIZARD_CATEGORIES)),waiting=False)
+    if stage=="photo":
+        if not msg.get("photo"): return prompt("Mahsulot rasmini yuboring yoki rasmsiz davom eting.",(shop.button("Rasmsiz davom etish",f"awskip:{nonce}"),))
+        w["photo"]=msg["photo"][-1]["file_id"]
+        return wizard_review(shop)
+    return
+
+
+def wizard_review(shop):
+    w=shop.add_wizard; w["stage"]="confirm"; shop.panel_step=None
+    heading="✅ Ma’lumotlarni tekshiring"
+    details=f"{w['name']}\nNarx: {shop.money(int(w['price']))}\nO‘lcham: {w['sizes']}\nRang: {w['colors']}\nToifa: {w['category']}\nRasm: "+("bor" if w.get("photo") else "yo‘q")
+    channel="\n\nAvtopost yoqilgan: tasdiqlasangiz kanal navbatiga ham qo‘shiladi." if shop.setting("autopost")=="on" else "\n\nFaqat katalogga saqlanadi."
+    return shop.send(shop.admin,heading+"\n\n"+details+channel,reply_markup=shop.keys((shop.button("✅ Saqlash",f"awconfirm:{w['nonce']}"),),(shop.button("‹ Bekor qilish","manage:24"),)))
+
+
+def wizard_callback(shop, action, nonce, extras, source):
+    w=shop.add_wizard
+    if not w or w["nonce"]!=nonce: return shop.send(shop.admin,"Bu shakl eskirgan. Mahsulotlar bo‘limidan qayta boshlang.")
+    if action=="awcat" and w["stage"]=="category" and len(extras)==1 and 0<=int(extras[0])<len(WIZARD_CATEGORIES):
+        w.update(category=WIZARD_CATEGORIES[int(extras[0])][1],stage="photo")
+        shop.panel_step=("wizard",nonce)
+        return shop.send(shop.admin,"6/6 · Mahsulot rasmini yuboring.",reply_markup=shop.keys((shop.button("Rasmsiz davom etish",f"awskip:{nonce}"),),(shop.button("‹ Bekor qilish","manage:24"),)))
+    if action=="awskip" and w["stage"]=="photo" and not extras:
+        return wizard_review(shop)
+    if action=="awconfirm" and w["stage"]=="confirm" and not extras:
+        shop.add_wizard=None; shop.panel_step=None
+        data="\n".join(w[k] for k in ("name","price","sizes","colors","category"))
+        return shop.admin_command("/add",data,{"photo":[{"file_id":w["photo"]}]} if w.get("photo") else {},source)

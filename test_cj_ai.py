@@ -76,6 +76,8 @@ class AITests(unittest.TestCase):
         self.assertNotIn('/cjimport P1',self.api.actions[-1][1]['text'])
     def test_season_buttons_admin_only(self):
         self.shop.admin_command('/panel','',{},1)
+        self.assertIn('AI va import',str(self.api.actions[-1]))
+        self.shop.callback({'update_id':1,'callback_query':{'id':'x','from':{'id':1},'message':{'chat':{'id':1,'type':'private'}},'data':'manage:26'}})
         self.assertIn('Mavsum tanlash',str(self.api.actions[-1]))
         self.shop.admin_command('/adminhelp','',{},1)
         self.assertIn('/cjseason',self.api.actions[-1][1]['text'])

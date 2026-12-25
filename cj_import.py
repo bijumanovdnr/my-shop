@@ -261,7 +261,7 @@ def set_margin(shop,arg):
         shop.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("cj:next","0"))
     return shop.send(shop.admin,"✅ Ustama "+margin+"% saqlandi. "+("Yangi tasdiqlanadigan mahsulotlarda hisoblanadi." if config else "Kargo tarifi va Xitoy ichki xarajati ham tasdiqlanishi kerak.")+" Avvalgi e’lon narxlari o‘zgarmadi.")
 
-def auto_settings(shop,arg):
+def auto_settings(shop,arg,compact=False):
     import cj_ai
     if arg.startswith("margin "): return set_margin(shop,arg[7:])
     if arg.startswith("audience "):
@@ -298,6 +298,9 @@ def auto_settings(shop,arg):
         shop.set_setting("cj:tariff",json.dumps(dict(cargo=cargo,domestic=domestic,margin=margin)))
         shop.set_setting("cj:margin",margin)
         shop.set_setting("cj:next",0)
+    if compact:
+        import admin_ui
+        return admin_ui.menu(shop,26)
     report=json.loads(shop.setting("cj:batch","{}"))
     selected=cj_ai.season(shop)
     lines=["CJ avtomatik import · "+shop.setting("cj:enabled","on"),"Mavsum: "+cj_ai.SEASONS[selected][0],"Kimlar uchun: "+cj_ai.AUDIENCES[cj_ai.audience(shop)],

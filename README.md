@@ -1,5 +1,11 @@
 # DonWear v3 · Telegram bot + katalog sayti
 
+## Telegram menyusi va boshqaruv
+
+Menyu endi doimiy yozish klaviaturasi emas: /start yoki /menu orqali xabar ichidagi tugmalarda ochiladi. Eski klaviatura navbatdagi menyu ochilishida olib tashlanadi. Mijoz «Bog‘lanish» tugmasini bosib savolini odatdagidek yozishi mumkin.
+
+Egasi /panel orqali mahsulotlar, buyurtmalar, AI va import, moliya, kanal va yordam bo‘limlarini ochadi. Mahsulot qo‘shish bosqichma-bosqich, saqlashdan oldin tasdiqlanadi. Mavjud mahsulotni yoki buyurtmani tanlab tahrirlash mumkin. Texnik buyruqlar ishlashda davom etadi, ammo asosiy menyuda ko‘rsatilmaydi. Kargo/ombor faqat egasi haqiqatan tasdiqlaganidan keyin belgilanadi.
+
 ## Avval xavfsiz ko‘rib chiqish
 
 ZIP’ni yangi papkaga oching va `PREVIEW-WINDOWS.cmd`ni bosing. Brauzerda alohida namuna katalogi ochiladi. Telefon ko‘rinishi, toifalar, qidiruv, sevimlilar va savatni ko‘rish mumkin. Bu rejim token so‘ramaydi, haqiqiy buyurtma yubormaydi va v2 bazasiga tegmaydi. `python preview.py` ham xuddi shu rejim.

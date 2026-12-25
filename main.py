@@ -10,6 +10,7 @@ import threading
 import web_orders
 import cj_import
 import customer_profile
+import admin_ui
 from storage import Postgres
 from catalog_web import make_http, CATEGORIES
 from urllib.parse import urlsplit
@@ -27,6 +28,7 @@ NEXT = {"yangi": {"qabul", "bekor"}, "qabul": {"yolda", "bekor"},
 
 CUSTOMER_COMMANDS = [
     ("start", "Xush kelibsiz va bosh menyu"),
+    ("menu", "Chat ichidagi menyuni ochish"),
     ("shop", "Onlayn do‘konni ochish"),
     ("catalog", "Mahsulotlar katalogi"),
     ("myorders", "Buyurtmalarim va ularning holati"),
@@ -74,7 +76,7 @@ def configure_bot(api, admin, trial=False):
     def commands(items):
         return [{"command": name, "description": description} for name, description in items]
     update("setMyCommands", commands=commands(CUSTOMER_COMMANDS), scope={"type": "default"})
-    update("setMyCommands", commands=commands(CUSTOMER_COMMANDS + ADMIN_COMMANDS),
+    update("setMyCommands", commands=commands(CUSTOMER_COMMANDS + [("panel", "Tugmali admin boshqaruvi")]),
            scope={"type": "chat", "chat_id": admin})
     update("setChatMenuButton", menu_button={"type": "commands"})
     update("setChatMenuButton", chat_id=admin, menu_button={"type": "commands"})
@@ -130,6 +132,8 @@ class Shop:
         self.public_url = public_url
         self.trial = trial
         self.panel_step = None
+        self.ask_pending = set()
+        self.add_wizard = None
         self.relay = False
         self.sync = False
         self.persistent = isinstance(db, Postgres)
@@ -161,6 +165,8 @@ class Shop:
         web_orders.migrate(db)
 
     def send(self, chat, message, **args):
+        if chat == self.admin and "reply_markup" not in args:
+            args["reply_markup"] = self.keys((self.button("⚙️ Boshqaruv", "manage:0"),))
         return self.api.call("sendMessage", chat_id=chat, text=message, **args)
 
     def best_effort(self, chat, message, **args):
@@ -177,20 +183,29 @@ class Shop:
     def button(label, data):
         return {"text": label, "callback_data": data}
 
+    def clear_legacy_keyboard(self, uid):
+        """Telegram requires a separate message to remove an old reply keyboard."""
+        key = "ui:inline:v1:" + str(uid)
+        if not self.setting(key):
+            self.send(uid, "🤍 Yozish oynasi ochiq. Menyu endi xabar ichida.", reply_markup={"remove_keyboard": True})
+            self.set_setting(key, "1")
+
     def main_menu(self, uid):
-        top = {"text": "🛍 Do‘kon sayti"}
-        if not self.public_url:
-            top = {"text": "🛍 Katalog"}
-        rows = [[top], [{"text": "🛍 Katalog"}, {"text": "📦 Buyurtmalarim"}],
-                [{"text": "ℹ️ Yordam"}]]
-        if not self.public_url:
-            rows.pop(0)
+        rows = []
+        if self.public_url:
+            rows.append(({"text": "🛍 Do‘kon sayti", "web_app": {"url": self.public_url}},))
+        rows.extend([(self.button("🛍 Katalog", "menu:1"), self.button("📦 Buyurtmalarim", "menu:2")),
+                     (self.button("💬 Bog‘lanish", "menu:4"), self.button("ℹ️ Yordam", "menu:3"))])
         if uid == self.admin:
-            rows.append([{"text": "⚙️ Admin panel"}])
-        return {"keyboard": rows, "resize_keyboard": True, "is_persistent": True,
-                "input_field_placeholder": "Sizga qanday yordam beraylik?"}
+            rows.append((self.button("⚙️ Admin panel", "manage:0"),))
+        return self.keys(*rows)
+
+    def show_menu(self, uid):
+        self.clear_legacy_keyboard(uid)
+        return self.send(uid, "🤍 DON WEAR · Menyu\nNimani ko‘rishni xohlaysiz?", reply_markup=self.main_menu(uid))
 
     def welcome(self, uid, first_name=""):
+        self.clear_legacy_keyboard(uid)
         name = " ".join(str(first_name).split())[:50]
         greeting = ("Assalomu alaykum va rahmatullohi va barokatuh! 🤍"
                     + (f"\n{name}, DON WEAR oilasiga xush kelibsiz!" if name else
@@ -205,6 +220,7 @@ class Shop:
         return self.send(uid, text, reply_markup=self.main_menu(uid))
 
     def help(self, uid):
+        self.clear_legacy_keyboard(uid)
         text = ("🤍 DON WEAR · Sizga yordam beramiz\n\n"
                 "1. Katalog yoki Do‘kon sayti orqali libos tanlang.\n"
                 "2. O‘lcham va rangni belgilang.\n"
@@ -212,7 +228,7 @@ class Shop:
                 + "\n".join(f"/{cmd} — {desc}" for cmd, desc in CUSTOMER_COMMANDS))
         if uid == self.admin:
             text += "\n\n⚙️ Admin buyruqlari: /panel"
-        text += "\n\nSavolingiz bo‘lsa, /ask va savol matnini yozing."
+        text += "\n\nSavolingiz bo‘lsa, Bog‘lanish tugmasini bosing. Alloh ishlaringizga baraka bersin!"
         return self.send(uid, text, reply_markup=self.main_menu(uid))
 
     def product(self, pid):
@@ -282,7 +298,7 @@ class Shop:
         rows = self.db.execute("SELECT id,title,price FROM products WHERE active=1 "
             "ORDER BY id DESC LIMIT 11 OFFSET ?", (page * 10,)).fetchall()
         if not rows:
-            self.send(uid, "🤍 Katalogimiz hozircha bo‘sh. Yangi liboslar qo‘shilganda shu yerda ko‘rasiz.")
+            self.send(uid, "🤍 Katalogimiz hozircha bo‘sh. Inshaalloh, tez orada yangi liboslar qo‘shamiz.", reply_markup=self.keys((self.button("‹ Menyu","menu:0"),)))
             return
         buttons = [(self.button(p["title"][:35] + " · " + self.money(p["price"]), f"view:{p['id']}"),)
                    for p in rows[:10]]
@@ -293,6 +309,7 @@ class Shop:
             nav.append(self.button("Keyingi ›", f"page:{page+1}"))
         if nav:
             buttons.append(tuple(nav))
+        buttons.append((self.button("‹ Menyu","menu:0"),))
         self.send(uid, "🛍 DON WEAR · Katalog\n\nKo‘nglingizga yoqqan libosni tanlang. ✨", reply_markup=self.keys(*buttons))
 
     def show_choices(self, uid, draft, p):
@@ -329,11 +346,53 @@ class Shop:
         if not re.fullmatch(r"[a-z]+:[0-9]{1,18}(?::[0-9]{1,2})?", data):
             return
         action, value, *extras = data.split(":")
+        if action == "menu" and not extras:
+            self.ask_pending.discard(uid)
+            if uid == self.admin:
+                self.panel_step = None
+                self.add_wizard = None
+            if value == "0": return self.show_menu(uid)
+            if value == "1": return self.catalog(uid)
+            if value == "2":
+                if self.trial and not self.relay and uid != self.admin:
+                    return self.send(uid, "Haqiqiy buyurtmalar hali ochilmagan.")
+                return self.orders(uid)
+            if value == "3": return self.help(uid)
+            if value == "4":
+                self.ask_pending.add(uid)
+                return self.send(uid, "Savolingizni yozib yuboring. Inshaalloh, do‘konimiz imkon qadar tez javob beradi. 🤍", reply_markup=self.keys((self.button("‹ Menyu", "menu:0"),)))
+            return
+        if action in ("awcat","awskip","awconfirm"):
+            if uid != self.admin: return
+            return admin_ui.wizard_callback(self,action,int(value),extras,update["update_id"])
+        if action.startswith("a") and action in ("aprods","aorders","aprod","aorder","astatus","acost","aprice","asale","aphoto","ahide","ahideok"):
+            if uid != self.admin: return
+            self.panel_step = None
+            self.add_wizard = None
+            return admin_ui.item(self,action,int(value),extras,update["update_id"],STATUSES,NEXT)
+        if action == "manage" and uid != self.admin: return
         if self.trial and not self.relay and uid != self.admin and action not in ("page", "view"):
             return self.send(uid, "🤍 Qiziqishingiz uchun rahmat! Haqiqiy buyurtmalar hali ochilmagan.")
         num = int(value)
         if uid == self.admin and action == "manage":
             self.panel_step = None
+            self.add_wizard = None
+            if num == 43: return admin_ui.wizard_start(self,update["update_id"])
+            if num in admin_ui.SECTIONS: return admin_ui.menu(self,num)
+            if num in (30,31): return admin_ui.listing(self,num==31)
+            if num in (32,33,34,35):
+                return cj_import.auto_settings(self,{32:"on",33:"off",34:"ai on",35:"ai off"}[num],compact=True)
+            if num == 36:
+                self.panel_step=36
+                return self.send(uid,"Tasdiqlangan tariflarni 3 raqam bilan yozing: kargo $/kg, Xitoy ichki yetkazish $, ustama %. Masalan: 9.9 2 30. Bu faqat namuna, haqiqiy tarifni kiriting.",reply_markup=self.keys((self.button("‹ Bekor qilish","manage:26"),)))
+            if num == 37:
+                return self.send(uid,"Omborni faqat CJ ushbu manzilga mahsulot yetkazishini va kargo qabul qilishini tasdiqlagandan keyin belgilang.",reply_markup=self.keys((self.button("Haqiqatan tasdiqlandi","manage:38"),),(self.button("Tasdiqni bekor qilish","manage:42"),),(self.button("‹ Orqaga","manage:26"),)))
+            if num in (38,42):
+                return cj_import.auto_settings(self,"warehouse ok" if num==38 else "warehouse off",compact=True)
+            if num == 39: return self.admin_command("/autopost","on",{},update["update_id"])
+            if num == 40:
+                return self.send(uid,"Avtopost o‘chsa navbatdagi e’lonlar ham bekor qilinadi. Davom etasizmi?",reply_markup=self.keys((self.button("Ha, to‘xtatish","manage:41"),),(self.button("‹ Orqaga","manage:28"),)))
+            if num == 41: return self.admin_command("/autopost","off",{},update["update_id"])
             cmds = {0:"/panel", 2:"/orders", 3:"/posts", 8:"/cjseason", 9:"/adminhelp", 14:"/cjreview",15:"/cjauto",16:"/stats"}
             seasons={10:"qish",11:"bahor",12:"yoz",13:"kuz"}
             if num == 22:
@@ -346,12 +405,12 @@ class Shop:
                 import cj_ai
                 return self.send(self.admin,"Kimlar uchun saralaymiz? Hozir: "+cj_ai.AUDIENCES[cj_ai.audience(self)],reply_markup=self.keys((self.button("Erkaklar","manage:19"),self.button("Ayollar","manage:20")),(self.button("Ikkalasi","manage:21"),),(self.button("‹ Orqaga","manage:0"),)))
             if num in (19,20,21):
-                return self.admin_command("/cjauto","audience "+{19:"men",20:"women",21:"both"}[num],{},update["update_id"])
+                return cj_import.auto_settings(self,"audience "+{19:"men",20:"women",21:"both"}[num],compact=True)
             if num == 17:
                 import cj_approval
                 return cj_approval.group_view(self)
             if num in seasons:
-                return self.admin_command("/cjauto",seasons[num],{},update["update_id"])
+                return cj_import.auto_settings(self,seasons[num],compact=True)
             if num in cmds:
                 return self.admin_command(cmds[num],"",{},update["update_id"])
             prompts = {
@@ -507,20 +566,8 @@ class Shop:
                 else: self.db.execute("DELETE FROM settings WHERE key=?",(key,))
             return self.send(self.admin,"Narx yangilandi.")
         if cmd == "/panel":
-            self.panel_step = None
-            def key(label,n):
-                return self.button(label,f"manage:{n}")
-            return self.send(self.admin,"DON WEAR · Boshqaruv\nKanalga avtomatik post " +
-                ("yoqilgan" if self.setting("autopost") == "on" else "o‘chirilgan") +
-                "\nKanalda mahsulot postini #donwear bilan boshlang.\nCJ: /cjauto · /cjtest · /cjsearch · /cjimport · /cjpublish",
-                reply_markup=self.keys((key("＋ Mahsulot qo‘shish",1),),
-                (key("📦 Buyurtmalar",2),key("🚚 Holat",6)),
-                (key("🛍 Mahsulotlar",3),key("📷 Rasm qo‘shish",5)),
-                (key("Narxni o‘zgartirish",4),key("Yashirish",7)),
-                (key("🗓 Mavsum tanlash",8),key("🤖 AI tavsiyalar",14)),
-                (key("⚙️ CJ sozlamalari",15),key("📊 Hisobot",16)),
-                (key("👥 Kimlar uchun",18),key("💰 Ustama foizi",22)),
-                (key("📖 Buyruqlar izohi",9),) ))
+            self.clear_legacy_keyboard(self.admin)
+            return admin_ui.menu(self)
         if cmd == "/photo":
             if not msg.get("photo") or not re.fullmatch(r"[1-9][0-9]{0,17}",arg) or not self.product(int(arg)):
                 return self.send(self.admin,"Rasm izohiga /photo va mahsulot raqamini yozing.")
@@ -631,7 +678,7 @@ class Shop:
             with self.db:
                 self.db.execute("UPDATE orders SET status=?,completed=? WHERE id=?", (status,int(time.time()) if status=="yetkazildi" else 0,oid))
             try:
-                self.send(row["uid"], f"Buyurtma #{oid}: {STATUSES[status]}.")
+                self.send(row["uid"], f"Buyurtma #{oid}: {STATUSES[status]}. Xaridingiz barakali bo‘lsin! 🤍")
             except TelegramError:
                 return self.send(self.admin, "Holat saqlandi, lekin mijozga xabar yetkazilmadi.")
             return self.send(self.admin, f"Buyurtma #{oid} yangilandi.")
@@ -649,9 +696,10 @@ class Shop:
             self.send(self.admin, f"{text}\n\n/reply {uid} javob")
         except TelegramError:
             return self.send(uid,"Xabar yetkazilmadi. Qayta urinib ko‘ring.")
-        return self.send(uid,"Xabaringiz do‘konga yetkazildi. Rahmat! 🤍")
+        return self.send(uid,"Xabaringiz do‘konga yetkazildi. Jazakallohu xayran! 🤍")
 
     def receipt(self, uid, text, oid):
+        self.clear_legacy_keyboard(uid)
         text += f"\n\n📍 /delivery {oid} telefon, manzil va izoh\nYangi buyurtmani bekor qilish uchun /cancel {oid}"
         if self.relay and not self.persistent:
             text += "\nTarix vaqtincha saqlanadi. Ushbu xabarni saqlab qo‘ying."
@@ -690,25 +738,48 @@ class Shop:
         if not uid or user.get("is_bot") or chat.get("type") != "private" or chat.get("id") != uid:
             return
         body = (msg.get("text") or msg.get("caption") or "").strip()
+        old_button = body in MENU_ACTIONS
         body = MENU_ACTIONS.get(body, body)
+        if old_button: self.clear_legacy_keyboard(uid)
         if uid == self.admin and self.panel_step:
             step, self.panel_step = self.panel_step, None
             if not body.startswith("/"):
+                if isinstance(step,tuple):
+                    action,ident=step
+                    if action=="wizard": return admin_ui.wizard_input(self,ident,body,msg)
+                    return self.admin_command("/"+action,str(ident) + (" "+body if action!="photo" else ""),msg,update["update_id"])
+                if step==36:
+                    try: return cj_import.auto_settings(self,"price "+body,compact=True)
+                    except cj_import.CJError as exc:
+                        self.panel_step=36
+                        return self.send(uid,"Tarifni uchta raqam bilan qayta kiriting. "+str(exc))
                 cmd = {1:"/add",4:"/price",5:"/photo",6:"/status",7:"/hide",22:"/cjmargin"}[step]
                 return self.admin_command(cmd,body,msg,update["update_id"])
         if body == "/":
             return self.help(uid)
         match = re.match(r"^(/\w+)(?:@(\w+))?(?:\s+|$)([\s\S]*)$", body)
         if not match:
+            if uid in self.ask_pending and body:
+                self.ask_pending.discard(uid)
+                return self.contact(uid,"💬 "+body[:1200])
+            if body and re.match(r"(?i)^(assalomu|asalomu|salom|assalom)",body):
+                return self.welcome(uid,user.get("first_name",""))
             return
+        self.ask_pending.discard(uid)
+        if uid == self.admin: self.add_wizard = None
         cmd, mention, arg = match.groups()
         if mention and mention.lower() != self.username.lower():
             return
+        if cmd in ("/start", "/shop", "/catalog", "/myorders"):
+            self.clear_legacy_keyboard(uid)
         if cmd == "/start" and not arg.strip():
             return self.welcome(uid, user.get("first_name", ""))
+        if cmd == "/menu":
+            return self.show_menu(uid)
         if cmd == "/ask":
             if not arg.strip():
-                return self.send(uid,"Savolingizni bir xabarda yuboring. Masalan, /ask M o‘lcham bormi?")
+                self.ask_pending.add(uid)
+                return self.send(uid,"Savolingizni bir xabarda yuboring. Inshaalloh, javob beramiz. 🤍",reply_markup=self.keys((self.button("‹ Menyu","menu:0"),)))
             return self.contact(uid, "💬 " + arg[:1200])
         if cmd in ("/cancel", "/delivery"):
             oid, _, info = arg.strip().partition(" ")
