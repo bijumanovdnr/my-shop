@@ -275,6 +275,7 @@ function renderProfile(data){
       const row=make("article",undefined,"order-card"), top=make("div",undefined,"profile-order-top");
       top.append(make("span","#"+o.id,"muted"),make("span",statusText[o.status]||"Holat tekshirilmoqda","order-status"));
       row.append(top,make("strong",o.title),make("p",o.size+" / "+o.color+" × "+o.quantity,"muted"),make("p",money(o.price*o.quantity),"profile-order-price"));
+      row.append(make("p","To‘lov: "+({pending:"Kutilmoqda",paid:"To‘landi",refunded:"Qaytarildi"}[o.payment]||"Kutilmoqda"),"muted"));
       const step=["yangi","qabul","yolda","tayyor","yetkazildi"].indexOf(o.status);
       if(step>=0){const progress=make("div",undefined,"profile-progress");progress.setAttribute("aria-label",statusText[o.status]);for(let i=0;i<5;i++)progress.append(make("span",undefined,i<=step?"reached":""));row.append(progress);}
       list.append(row);

@@ -1,4 +1,4 @@
-"""DonWear: single-instance Telegram long poller with PostgreSQL or local SQLite."""
+"""DonWear: authenticated webhook on hosted PostgreSQL; local SQLite polling."""
 import json
 import logging
 import os
@@ -12,6 +12,9 @@ import cj_import
 import customer_profile
 import admin_ui
 import fulfillment
+import delivery
+import payments
+import telegram_webhook
 from storage import Postgres
 from catalog_web import make_http, CATEGORIES
 from urllib.parse import urlsplit
@@ -232,8 +235,8 @@ class Shop:
         text += "\n\nSavolingiz bo‘lsa, Bog‘lanish tugmasini bosing. Alloh ishlaringizga baraka bersin!"
         return self.send(uid, text, reply_markup=self.main_menu(uid))
 
-    def product(self, pid):
-        return self.db.execute("SELECT * FROM products WHERE id=? AND active=1", (pid,)).fetchone()
+    def product(self, pid, lock=False):
+        return self.db.execute("SELECT * FROM products WHERE id=? AND active=1 AND paused=0"+(" FOR UPDATE" if lock and self.persistent and isinstance(self.db,Postgres) else ""), (pid,)).fetchone()
 
     @staticmethod
     def money(price):
@@ -296,7 +299,7 @@ class Shop:
     def catalog(self, uid, page=0):
         if not 0 <= page <= 10000:
             return
-        rows = self.db.execute("SELECT id,title,price FROM products WHERE active=1 "
+        rows = self.db.execute("SELECT id,title,price FROM products WHERE active=1 AND paused=0 "
             "ORDER BY id DESC LIMIT 11 OFFSET ?", (page * 10,)).fetchall()
         if not rows:
             self.send(uid, "🤍 Katalogimiz hozircha bo‘sh. Inshaalloh, tez orada yangi liboslar qo‘shamiz.", reply_markup=self.keys((self.button("‹ Menyu","menu:0"),)))
@@ -347,7 +350,13 @@ class Shop:
         if not re.fullmatch(r"[a-z]+:[0-9]{1,18}(?::[0-9]{1,2})?", data):
             return
         action, value, *extras = data.split(":")
+        if action in ("deliv","delivstop") and not extras:
+            if action=="deliv": return delivery.begin(self,uid,int(value))
+            d=delivery.pending(self,uid)
+            if d and d.get("anchor")==int(value): delivery.clear(self,uid)
+            return self.send(uid,"Manzilni keyin Buyurtmalarim bo‘limidan kiritishingiz mumkin.",reply_markup=self.main_menu(uid))
         if action == "menu" and not extras:
+            delivery.clear(self,uid)
             self.ask_pending.discard(uid)
             if uid == self.admin:
                 self.panel_step = None
@@ -366,7 +375,7 @@ class Shop:
         if action in ("awcat","awskip","awconfirm"):
             if uid != self.admin: return
             return admin_ui.wizard_callback(self,action,int(value),extras,update["update_id"])
-        if action.startswith("a") and action in ("aprods","aorders","aprod","aorder","astatus","acost","aprice","asale","aphoto","ahide","ahideok","acjref","acjtrack"):
+        if action.startswith("a") and action in ("aprods","aorders","aprod","aorder","astatus","acost","aprice","asale","aphoto","ahide","ahideok","acjref","acjtrack","apay","apayok","aresume","aresumeok"):
             if uid != self.admin: return
             self.panel_step = None
             self.add_wizard = None
@@ -391,8 +400,15 @@ class Shop:
                 self.panel_step=36
                 return self.send(uid,"Tasdiqlangan tariflarni 3 raqam bilan yozing: kargo $/kg, Xitoy ichki yetkazish $, ustama %. Masalan: 9.9 2 30. Bu faqat namuna, haqiqiy tarifni kiriting.",reply_markup=self.keys((self.button("‹ Bekor qilish","manage:26"),)))
             if num == 37:
-                return self.send(uid,"Omborni faqat CJ ushbu manzilga mahsulot yetkazishini va kargo qabul qilishini tasdiqlagandan keyin belgilang.",reply_markup=self.keys((self.button("Haqiqatan tasdiqlandi","manage:38"),),(self.button("Tasdiqni bekor qilish","manage:42"),),(self.button("‹ Orqaga","manage:26"),)))
+                address=self.setting("cj:warehouse:address")
+                return self.send(uid,"🏠 Xitoy kargo ombori (faqat admin)\n"+(address or "Manzil kiritilmagan.")+"\nCJ yetkazishini va TOP CARGO qabul qilishini tekshirgandan keyin tasdiqlang.",reply_markup=self.keys((self.button("✏️ Manzil kiritish","manage:46"),),(self.button("Haqiqatan tasdiqlandi","manage:38"),),(self.button("Tasdiqni bekor qilish","manage:42"),),(self.button("‹ Orqaga","manage:26"),)))
+            if num == 46:
+                self.panel_step=46
+                return self.send(uid,"TOP CARGO bergan haqiqiy Xitoy ombori manzilini (qabul qiluvchi, telefon, mijoz kodi bilan) yozing. Faqat siz ko‘rasiz.",reply_markup=self.keys((self.button("‹ Bekor qilish","manage:37"),)))
+
             if num in (38,42):
+                if num==38 and not self.setting("cj:warehouse:address"):
+                    return self.send(uid,"Avval haqiqiy ombor manzilini kiriting.",reply_markup=self.keys((self.button("🏠 Ombor sozlamasi","manage:37"),)))
                 return cj_import.auto_settings(self,"warehouse ok" if num==38 else "warehouse off",compact=True)
             if num == 39: return self.admin_command("/autopost","on",{},update["update_id"])
             if num == 40:
@@ -483,6 +499,9 @@ class Shop:
             if ref and not self.persistent and not self.forward_request(uid, f"#{ref} {p['title']} · {draft['size']}/{draft['color']} · {self.money(p['price'])}",[ref]):
                 return
             with self.db:
+                current=self.product(draft["product"],lock=True)
+                if not current or current["price"]!=p["price"] or draft["size"] not in json.loads(current["sizes"]) or draft["color"] not in json.loads(current["colors"]):
+                    return self.send(uid,"Mahsulot yoki narx o‘zgardi. Katalogdan qayta tanlang.")
                 cur = self.db.execute("INSERT INTO orders(id,uid,product,title,price,size,color,nonce,created)"
                     " VALUES(?,?,?,?,?,?,?,?,?) RETURNING id", (ref, uid, p["id"], p["title"], p["price"],
                     draft["size"], draft["color"], num,int(time.time())))
@@ -710,22 +729,25 @@ class Shop:
 
     def receipt(self, uid, text, oid):
         self.clear_legacy_keyboard(uid)
-        text += f"\n\n📍 /delivery {oid} telefon, manzil va izoh\nYangi buyurtmani bekor qilish uchun /cancel {oid}"
+        text += f"\n\n📍 Yetkazish ma’lumotlarini quyidagi tugma bilan kiriting.\nYangi buyurtmani bekor qilish uchun /cancel {oid}"
         if self.relay and not self.persistent:
             text += "\nTarix vaqtincha saqlanadi. Ushbu xabarni saqlab qo‘ying."
         try:
-            return self.send(uid, text, message_effect_id="5159385139981059251", reply_markup=self.main_menu(uid))
+            return self.send(uid, text, message_effect_id="5159385139981059251", reply_markup=self.keys((self.button("📍 Telefon va manzil",f"deliv:{oid}"),),(self.button("📦 Buyurtmalarim","menu:2"),)))
         except TelegramError as exc:
             if exc.code != 400:
                 raise
-            return self.send(uid, text, reply_markup=self.main_menu(uid))
+            return self.send(uid, text, reply_markup=self.keys((self.button("📍 Telefon va manzil",f"deliv:{oid}"),),(self.button("📦 Buyurtmalarim","menu:2"),)))
 
     def orders(self, uid, admin=False):
         fields = "SELECT * FROM orders"
         rows = (self.db.execute(fields + " ORDER BY id DESC LIMIT 15").fetchall()
                 if admin else self.db.execute(fields + " WHERE uid=? ORDER BY id DESC LIMIT 15", (uid,)).fetchall())
-        self.send(uid, "\n".join(f"#{o['id']} {o['title']} · {self.money(o['price'])} · "
-            f"{o['size']}/{o['color']} ×{o['quantity']} · {STATUSES[o['status']]}" for o in rows) or "Hali buyurtma yo‘q.")
+        keys=[(self.button(f"📍 #{o['id']} telefon/manzil",f"deliv:{o['id']}"),) for o in rows if o["status"] in ("yangi","qabul")][:5]
+        keys.append((self.button("‹ Menyu","menu:0"),))
+        self.send(uid, "\n".join(f"#{o['id']} {o['title']} · {self.money(o['price']*o['quantity'])} · "
+            f"{o['size']}/{o['color']} ×{o['quantity']} · {STATUSES[o['status']]} · 💳 {payments.LABELS[o['payment']]}" for o in rows) or "Hali buyurtma yo‘q.",reply_markup=self.keys(*keys))
+
 
     def handle(self, update):
         post = update.get("channel_post") or update.get("edited_channel_post")
@@ -764,6 +786,14 @@ class Shop:
                         if row: return fulfillment.card(self,row,STATUSES,NEXT)
                         return
                     return self.admin_command("/"+action,str(ident) + (" "+body if action!="photo" else ""),msg,update["update_id"])
+                if step==46:
+                    if not 15<=len(body)<=600:
+                        self.panel_step=46
+                        return self.send(uid,"Omborning to‘liq manzilini 15–600 belgida yozing.")
+                    with self.db:
+                        self.set_setting("cj:warehouse:address",body)
+                        self.set_setting("cj:warehouse","off")
+                    return self.send(uid,"Manzil saqlandi. CJ va TOP CARGO qabul qilishini tekshirgach tasdiqlang.",reply_markup=self.keys((self.button("🏠 Ombor sozlamasi","manage:37"),)))
                 if step==36:
                     try: return cj_import.auto_settings(self,"price "+body,compact=True)
                     except cj_import.CJError as exc:
@@ -775,6 +805,7 @@ class Shop:
             return self.help(uid)
         match = re.match(r"^(/\w+)(?:@(\w+))?(?:\s+|$)([\s\S]*)$", body)
         if not match:
+            if body and delivery.handle_text(self,uid,body): return
             if uid in self.ask_pending and body:
                 self.ask_pending.discard(uid)
                 return self.contact(uid,"💬 "+body[:1200])
@@ -782,6 +813,7 @@ class Shop:
                 return self.welcome(uid,user.get("first_name",""))
             return
         self.ask_pending.discard(uid)
+        delivery.clear(self,uid)
         if uid == self.admin: self.add_wizard = None
         cmd, mention, arg = match.groups()
         if mention and mention.lower() != self.username.lower():
@@ -807,10 +839,9 @@ class Shop:
             if cmd == "/delivery":
                 if len(info)<10 or len(re.findall(r"[0-9]",info))<7:
                     return self.send(uid,"/delivery " + oid + " telefon, manzil va ixtiyoriy izoh")
-                fulfillment.store_delivery(self,order,info)
-                self.best_effort(self.admin,f"📍 Buyurtma #{oid} · yetkazish ma’lumoti yangilandi.",reply_markup=fulfillment.notice_keys(self,uid,[oid]))
+                delivery.apply(self,uid,int(oid),info)
                 return self.send(uid,"Yetkazish ma’lumotingiz saqlandi. Jazakallohu xayran! 🤍")
-            if order["status"] != "yangi":
+            if order["status"] != "yangi" or order["payment"]=="paid":
                 return self.send(uid,"Tasdiqlangan buyurtma uchun /ask orqali bog‘laning.")
             try:
                 self.send(self.admin, f"Buyurtma #{oid} mijoz tomonidan bekor qilindi.")
@@ -857,7 +888,7 @@ class Shop:
         now = int(time.time()) if now is None else now
         if (self.relay and not self.sync) or (self.trial and not self.sync) or self.setting("autopost") != "on":
             return
-        row = self.db.execute("SELECT * FROM products WHERE active=1 AND post='queued' AND post_at<=? "
+        row = self.db.execute("SELECT * FROM products WHERE active=1 AND paused=0 AND post='queued' AND post_at<=? "
                               "ORDER BY id LIMIT 1", (now,)).fetchone()
         if not row:
             return
@@ -866,7 +897,8 @@ class Shop:
         if not re.fullmatch(r"-[0-9]{1,20}", cid):
             return
         with self.db:
-            self.db.execute("UPDATE products SET post='sending' WHERE id=?", (row["id"],))
+            claim=self.db.execute("UPDATE products SET post='sending' WHERE id=? AND active=1 AND paused=0 AND post='queued'", (row["id"],))
+            if claim.rowcount!=1: return
         try:
             result = self.card(int(cid), row, channel=True)
         except TelegramError as exc:
@@ -908,16 +940,18 @@ def main():
         me = api.call("getMe")
         if (trial or os.environ.get("DONWEAR_DATABASE_URL")) and me.get("username", "").lower() != "donwear_shop_bot":
             raise SystemExit("Configured token is not for @donwear_shop_bot. No messages sent.")
-        if (trial or os.environ.get("DONWEAR_DATABASE_URL")) and api.call("getWebhookInfo").get("url"):
-            raise SystemExit("Existing webhook is active. Stop the old integration before testing.")
+        configured_origin=os.environ.get("WEB_PUBLIC_URL","").strip().rstrip("/")
+        hosted_hook=bool(os.environ.get("DONWEAR_DATABASE_URL") and os.environ.get("PORT") and configured_origin)
+        existing_hook=api.call("getWebhookInfo").get("url")
+        if existing_hook and (not hosted_hook or existing_hook!=configured_origin+telegram_webhook.PATH):
+            raise SystemExit("Unrecognized Telegram webhook is active; no changes made.")
         if check:
             chat = api.call("getChat", chat_id=channel)
             membership = api.call("getChatMember", chat_id=chat["id"], user_id=me["id"])
             hook = api.call("getWebhookInfo")
             if chat.get("type") != "channel" or not membership.get("can_post_messages"):
                 raise SystemExit("Channel is not reachable with Post Messages permission.")
-            if hook.get("url"):
-                raise SystemExit("Bot and channel verified, but the old webhook is still active.")
+
             print(f"@{me['username']}: channel and Post Messages verified. No message was sent.")
             return
     except TelegramError as exc:
@@ -947,6 +981,7 @@ def main():
                 or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
                 raise SystemExit("WEB_PUBLIC_URL must be a bare public HTTPS site origin.")
         shop = Shop(db, api, int(admin), channel, me["username"], public_url, trial=trial)
+        inbox=telegram_webhook.Inbox(url,token) if hosted_hook else None
         if url:
             LOG.info("PostgreSQL ready. Products=%s Orders=%s",
                      db.execute("SELECT count(*) AS n FROM products").fetchone()["n"],
@@ -956,7 +991,7 @@ def main():
         if port:
             host = "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1"
             public_channel = channel if channel.startswith("@") else None
-            server = make_http(path, host, int(port), me["username"], public_channel, api, trial=trial, database_url=url, bot_token=token)
+            server = make_http(path, host, int(port), me["username"], public_channel, api, trial=trial, database_url=url, bot_token=token, inbox=inbox)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             LOG.info("Storefront listening on %s:%s.", host, port)
         shop.relay = bool(url) or trial and os.environ.get("DONWEAR_RELAY") == "1"
@@ -971,11 +1006,40 @@ def main():
                 if not shop.setting("autopost"):
                     shop.set_setting("autopost","on")
             LOG.info("Channel sync: %s", "ready" if shop.sync else "permission unavailable")
-        configure_bot(api, int(admin), trial=trial)
+        if inbox:
+            telegram_webhook.register(api,public_url,inbox.secret)
+            inbox.ready.set()
+        if shop.setting("ui:commands:version")!="2026-12-webhook":
+            configure_bot(api, int(admin), trial=trial)
+            shop.set_setting("ui:commands:version","2026-12-webhook")
         if url and os.environ.get("CJ_API_KEY"):
             threading.Thread(target=cj_import.startup_probe, args=(url,api,int(admin)), daemon=True).start()
         offset = int(shop.setting("offset", "0"))
         LOG.info("DonWear started. Press Ctrl+C to stop.")
+        if inbox:
+            LOG.info("DonWear webhook mode ready.")
+            # Process persisted updates after a cold start, and wake immediately on new HTTP traffic.
+            # Periodic checks are only while Render is awake; no self-pings or paid cron.
+            next_maintenance=0
+            while not shutting_down:
+                inbox.wake.clear()
+                try:
+                    more=inbox.process(shop,TelegramError)
+                    now=int(time.time())
+                    if now>=next_maintenance:
+                        next_maintenance=now+300
+                        db.execute("DELETE FROM telegram_inbox WHERE payload IS NULL AND received<?",(now-telegram_webhook.MAX_AGE,))
+                        fulfillment.remind(shop,now)
+                    shop.publish_one()
+                    queued=db.execute("SELECT 1 FROM products WHERE active=1 AND paused=0 AND post='queued' AND post_at<=? LIMIT 1",(now,)).fetchone()
+                except Exception as exc:
+                    LOG.warning("Webhook worker temporarily unavailable: %s",type(exc).__name__)
+                    more=queued=False
+                finally:
+                    db.close()
+                if not more and not queued:
+                    inbox.wake.wait(120)
+            return
         pending = True
         poll_conflicts = 0
         next_reminder_check = 0

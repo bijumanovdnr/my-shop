@@ -1,9 +1,10 @@
-"""Bounded read-only monitoring of published CJ variants; no automatic price or listing edits."""
+"""Bounded supplier monitoring; pause unavailable variants, never edit sale prices automatically."""
 import json
 import datetime
 import cj_import as cj
 
 MAX_WATCH = 4
+UNAVAILABLE={"removed","not_found","not_listed","variant_missing","out_of_stock"}
 LABELS = {
     "found":"CJ javobida variant mavjud", "removed":"CJ sotuvdan olib tashlagan",
     "not_found":"CJ hisobida topilmadi yoki ochiq emas", "not_listed":"CJ sotuvga tasdiqlamagan",
@@ -21,7 +22,7 @@ def obj(store,key):
 
 
 def active(store):
-    rows=store.db.execute("SELECT p.id,p.title,s.value,w.value AS watch,b.value AS bundle FROM products p JOIN settings s ON s.key='cj:product:' || CAST(p.id AS TEXT) LEFT JOIN settings w ON w.key='cj:watch:' || CAST(p.id AS TEXT) LEFT JOIN settings b ON b.key='cj:bundle-member:' || CAST(p.id AS TEXT) WHERE p.active=1 ORDER BY p.id").fetchall()
+    rows=store.db.execute("SELECT p.id,p.title,p.paused,s.value,w.value AS watch,b.value AS bundle FROM products p JOIN settings s ON s.key='cj:product:' || CAST(p.id AS TEXT) LEFT JOIN settings w ON w.key='cj:watch:' || CAST(p.id AS TEXT) LEFT JOIN settings b ON b.key='cj:bundle-member:' || CAST(p.id AS TEXT) WHERE p.active=1 ORDER BY p.id").fetchall()
     grouped={}
     for row in rows:
         try: m=json.loads(row["value"])
@@ -33,7 +34,7 @@ def active(store):
             continue
         try: watch=json.loads(row["watch"] or "{}")
         except (TypeError,ValueError): watch={}
-        grouped.setdefault(pid,[]).append({"id":row["id"],"title":row["title"],"vid":vid,"old":old,"watch":watch if isinstance(watch,dict) else {},"bundle":row["bundle"] or ""})
+        grouped.setdefault(pid,[]).append({"id":row["id"],"title":row["title"],"vid":vid,"old":old,"watch":watch if isinstance(watch,dict) else {},"bundle":row["bundle"] or "","paused":bool(row["paused"])})
     return grouped
 
 
@@ -85,7 +86,7 @@ def describe_change(entry,prev,new,bundle):
         lines.append("Variant: "+prev["option"]+" → "+new["option"])
     if not lines: return ""
     suffix="\nKomplekt #"+bundle+" ham ta’sirlanishi mumkin." if bundle else ""
-    return "⚠️ CJ nazorati · #"+str(entry["id"])+"\n"+entry["title"][:100]+"\n"+"\n".join(lines)+suffix+"\nSaytdagi narx/e’lon o‘zgartirilmadi. Xariddan oldin CJ’da tekshiring."
+    return "⚠️ CJ nazorati · #"+str(entry["id"])+"\n"+entry["title"][:100]+"\n"+"\n".join(lines)+suffix+"\nSotuv narxi avtomatik o‘zgartirilmadi. Xariddan oldin CJ’da tekshiring."
 
 
 def run(store,client,now,limit=MAX_WATCH):
@@ -112,7 +113,20 @@ def run(store,client,now,limit=MAX_WATCH):
             bundle=entry["bundle"]
             msg=describe_change(entry,previous,current,bundle)
             result={"checked":now,"current":current,"pending":msg or saved.get("pending","")}
-            store.set_setting(key,json.dumps(result,ensure_ascii=False))
+            must_pause=current["status"] in UNAVAILABLE or (current.get("option") and baseline(entry).get("option") and current["option"]!=baseline(entry)["option"])
+            with store.db:
+                if must_pause:
+                    cur=store.db.execute("UPDATE products SET paused=1 WHERE id=? AND active=1 AND paused=0",(entry["id"],))
+                    if cur.rowcount:
+                        store.db.execute("DELETE FROM drafts WHERE product=?",(entry["id"],))
+                        result["pending"]=(result["pending"]+"\n⏸ Buyurtma vaqtincha yopildi. CJ qayta tasdiqlashi va sizning ruxsatingiz kerak.").strip()
+                    bundle=entry["bundle"]
+                    if bundle and bundle.isdigit():
+                        store.db.execute("UPDATE products SET paused=1 WHERE id=? AND active=1",(int(bundle),))
+                        store.db.execute("DELETE FROM drafts WHERE product=?",(int(bundle),))
+                elif entry["paused"] and current["status"]=="found" and msg:
+                    result["pending"]+="\n▶️ Mavjudlik qaytdi. Admin paneldan tekshirib qayta oching."
+                store.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(key,json.dumps(result,ensure_ascii=False)))
     if attempted: store.set_setting("cj:watch:last_error",0)
     return attempted
 
@@ -162,5 +176,25 @@ def summary(shop):
     status="Yoqilgan" if shop.setting("cj:enabled","on")=="on" else "Import o‘chirilgan"
     fault=int(shop.setting("cj:watch:last_error","0"))
     failure=("\nOxirgi urinishda CJ javobi noaniq: "+stamp(fault)) if fault else ""
-    return shop.send(shop.admin,f"🔔 CJ nazorati\n\n{status}\nFaol CJ mahsulotlari: {len(grouped)} · variantlar: {len(rows)}\nTekshirilgan variantlar: {checked}\nMavjudlik/ma’lumot ogohlantirishi: {warning}\nE’lon paytidan CJ narxi farqli: {different}\nOxirgi tekshiruv: {stamp(latest)} (Toshkent){failure}\n\nHar qidiruvda 4 tagacha CJ mahsuloti navbat bilan tekshiriladi. Jami so‘rov chegarasi o‘zgarmaydi. Narx yoki mavjudlik o‘zgarsa, sizga xabar keladi. Sotuv narxi va e’lonlar avtomatik o‘zgarmaydi.",
+    return shop.send(shop.admin,f"🔔 CJ nazorati\n\n{status}\nFaol CJ mahsulotlari: {len(grouped)} · variantlar: {len(rows)}\nTekshirilgan variantlar: {checked}\nMavjudlik/ma’lumot ogohlantirishi: {warning}\nE’lon paytidan CJ narxi farqli: {different}\nOxirgi tekshiruv: {stamp(latest)} (Toshkent){failure}\n\nHar qidiruvda 4 tagacha CJ mahsuloti navbat bilan tekshiriladi. Jami so‘rov chegarasi o‘zgarmaydi. Narx yoki mavjudlik o‘zgarsa, sizga xabar keladi. Sotuv narxi avtomatik o‘zgarmaydi. CJ aniq mavjud emasligini bildirsa, buyurtma vaqtincha yopiladi; qayta ochish faqat admin tasdig‘i bilan.",
                      reply_markup=shop.keys((shop.button("🛍 Mahsulotlarim","manage:30"),),(shop.button("‹ AI va import","manage:26"),)))
+
+def can_resume(shop,ident):
+    bundle=obj(shop,f"cj:bundle:{ident}")
+    if bundle:
+        ids=bundle.get("component_ids",[])
+        if len(ids)!=3: return False
+        for pid in ids:
+            p=shop.db.execute("SELECT active,paused FROM products WHERE id=?",(pid,)).fetchone()
+            if not p or not p["active"] or p["paused"] or not can_resume(shop,pid): return False
+        return True
+    m=obj(shop,f"cj:product:{ident}")
+    cur=obj(shop,f"cj:watch:{ident}").get("current",{})
+    return bool(m and cur.get("status")=="found" and cur.get("option")==cj.text(m.get("supplier",{}).get("option"),100))
+
+def resume(shop,ident):
+    with shop.db:
+        if shop.persistent:
+            shop.db.execute("SELECT id FROM products WHERE id=? FOR UPDATE",(ident,)).fetchone()
+        if not can_resume(shop,ident): return False
+        return bool(shop.db.execute("UPDATE products SET paused=0 WHERE id=? AND active=1 AND paused=1",(ident,)).rowcount)

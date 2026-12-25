@@ -3,19 +3,22 @@ import json
 import re
 import time
 import fulfillment
+import delivery
 
 
 def migrate(db):
     with db:
         p = {r[1] for r in db.execute("PRAGMA table_info(products)")}
+        if "paused" not in p: db.execute("ALTER TABLE products ADD COLUMN paused INTEGER NOT NULL DEFAULT 0")
         if "category" not in p:
             db.execute("ALTER TABLE products ADD COLUMN category TEXT NOT NULL DEFAULT 'boshqa'")
         o = {r[1] for r in db.execute("PRAGMA table_info(orders)")}
         if "quantity" not in o:
             db.execute("ALTER TABLE orders ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1")
-        for name, definition in (("created","INTEGER NOT NULL DEFAULT 0"),("completed","INTEGER NOT NULL DEFAULT 0"),("actual_cost","INTEGER")):
+        for name, definition in (("created","INTEGER NOT NULL DEFAULT 0"),("completed","INTEGER NOT NULL DEFAULT 0"),("actual_cost","INTEGER"),("payment","TEXT NOT NULL DEFAULT 'pending'"),("payment_at","INTEGER NOT NULL DEFAULT 0")):
             if name not in o: db.execute("ALTER TABLE orders ADD COLUMN "+name+" "+definition)
         db.execute("CREATE INDEX IF NOT EXISTS orders_uid_id ON orders(uid,id)")
+        db.execute("CREATE TABLE IF NOT EXISTS telegram_inbox(update_id INTEGER PRIMARY KEY,payload TEXT,received INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0)")
         db.execute("CREATE TABLE IF NOT EXISTS web_drafts(uid INTEGER PRIMARY KEY,"
                    "nonce INTEGER NOT NULL, items TEXT NOT NULL, created INTEGER NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS web_receipts(uid INTEGER NOT NULL,"
@@ -38,10 +41,10 @@ def parse_cart(ref):
     return result
 
 
-def get_items(shop, choices):
+def get_items(shop, choices, lock=False):
     result = []
     for pid, si, ci, qty in choices:
-        p = shop.product(pid)
+        p = shop.product(pid, lock=lock)
         if p is None:
             raise ValueError("product not available")
         sizes, colors = json.loads(p["sizes"]), json.loads(p["colors"])
@@ -101,6 +104,11 @@ def confirm(shop, uid, nonce, cancel=False):
             return
     received = []
     with shop.db:
+        try:
+            if get_items(shop,obj["choices"],lock=True)!=items:
+                raise ValueError("terms changed")
+        except ValueError:
+            return shop.send(uid,"Mahsulot yoki narx o‘zgardi. Saytni yangilab, savatni yana oching.")
         for pos, i in enumerate(items, 1):
             # v2 single-order nonces are positive Telegram update IDs.
             cur = shop.db.execute("INSERT INTO orders(id,uid,product,title,price,size,color,nonce,quantity,created)"
@@ -109,6 +117,7 @@ def confirm(shop, uid, nonce, cancel=False):
             oid=cur.fetchone()["id"]
             fulfillment.snapshot(shop,oid,i["id"],i["size"],i["color"])
             received.append(f"#{oid}")
+        delivery.group(shop,[int(x[1:]) for x in received])
         ids = ", ".join(received)
         shop.db.execute("INSERT INTO web_receipts VALUES(?,?,?)", (uid, nonce, ids))
         shop.db.execute("DELETE FROM web_drafts WHERE uid=? AND nonce=?", (uid, nonce))
@@ -125,4 +134,4 @@ def confirm(shop, uid, nonce, cancel=False):
               "DON WEAR’ni tanlaganingiz uchun chin dildan rahmat! 🤍\n"
               "Do‘kon buyurtmangizni ko‘rib chiqadi. Holatini /myorders orqali kuzatishingiz mumkin.\n"
               "Xaridingiz barakali bo‘lsin!",
-              received[0][1:])
+              int(received[0][1:]))

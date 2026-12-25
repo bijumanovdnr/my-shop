@@ -17,11 +17,35 @@ CATEGORIES = {"ustki", "pastki", "oyoq", "look", "boshqa"}
 MAX_SEARCH_RUNS = 4  # rolling 24h, no more than the normal 6-hour schedule
 MIN_SEARCH_INTERVAL = 1800
 MAX_DETAILS = 12
+MAX_CJ_CALLS = 64  # rolling 24h, including manual reads and auth; never create paid resources
 DRAFT_RETENTION = 7 * 86400
 MAX_RETAINED_DRAFTS = 72
 
 class CJError(Exception):
     pass
+
+class CJQuotaError(CJError):
+    pass
+
+def reserve_cj_call(db_url,now=None):
+    """One shared persistent limit across all automatic and owner-triggered CJ requests."""
+    from storage import Postgres
+    now=int(time.time()) if now is None else now
+    db=Postgres(db_url)
+    try:
+        with db:
+            # On upgrade, conservatively account for previous batches rather than reset quota.
+            last=db.execute("SELECT value FROM settings WHERE key='cj:search:runs'").fetchone()
+            runs=json.loads(last["value"]) if last else []
+            seed=[t for t in runs if t>now-86400 for _ in range(17)]
+            db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",("cj:all:calls",json.dumps(seed)))
+            row=db.execute("SELECT value FROM settings WHERE key=? FOR UPDATE",("cj:all:calls",)).fetchone()
+            used=[t for t in json.loads(row["value"]) if t>now-86400]
+            if len(used)>=MAX_CJ_CALLS: return False
+            db.execute("UPDATE settings SET value=? WHERE key=?",(json.dumps(used+[now]),"cj:all:calls"))
+            return True
+    finally:
+        db.close()
 
 class CJUnavailable(CJError):
     """Explicit supplier response, not inferred from a network error."""
@@ -77,6 +101,14 @@ class Client:
             raise CJError("CJ API kaliti sozlanmagan.")
         if auth and not self.token:
             self.authenticate()
+        db_url=os.environ.get("DONWEAR_DATABASE_URL")
+        if db_url:
+            try:
+                allowed=reserve_cj_call(db_url)
+            except Exception:
+                raise CJQuotaError("CJ limitini tekshirib bo‘lmadi; xavfsizlik uchun so‘rov yuborilmadi.") from None
+            if not allowed:
+                raise CJQuotaError("CJ ichki 24 soatlik so‘rov chegarasi tugadi. Limit yangilanishini kuting.")
         delay = 1.1 - (time.monotonic() - self.last)
         if delay > 0:
             time.sleep(delay)
@@ -280,7 +312,7 @@ def batch(store, client, now):
             try:
                 data=client.detail(pid)
             except CJError as err:
-                if str(err).startswith(("CJ serveriga", "CJ so‘rovi rad", "CJ access token")):
+                if isinstance(err,CJQuotaError) or str(err).startswith(("CJ serveriga", "CJ so‘rovi rad", "CJ access token")):
                     raise
                 continue
             data.update(season=selected,audience=group,updated=now,exchange=fx)
@@ -412,6 +444,8 @@ def auto_settings(shop,arg,compact=False):
         shop.set_setting("cj:audience",a)
         shop.set_setting("cj:next",0)
     elif arg in ("warehouse ok","warehouse off"):
+        if arg=="warehouse ok" and not shop.setting("cj:warehouse:address"):
+            raise CJError("Avval Admin → AI va import → Ombor sozlamasi orqali haqiqiy ombor manzilini kiriting.")
         shop.set_setting("cj:warehouse",arg.split()[1])
     elif arg in ("ai on","ai off"):
         shop.set_setting("cj:ai:enabled",arg.split()[1])

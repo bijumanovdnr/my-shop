@@ -3,6 +3,7 @@ import json
 import re
 import time
 import cj_import as cj
+import payments
 
 CJ_HOME = "https://cjdropshipping.com/"
 OPEN = ("yangi", "qabul", "yolda", "tayyor")
@@ -95,6 +96,7 @@ def card(shop,row,statuses,next_states):
     total=row["price"]*row["quantity"]
     lines=[f"📦 Buyurtma #{oid}",row["title"],f"{row['size']} / {row['color']} × {row['quantity']}",
            f"Jami: {shop.money(total)} · {statuses[row['status']]}",
+           f"💳 To‘lov: {payments.LABELS[row['payment']]}",
            f"\n👤 Mijoz Telegram ID: {row['uid']}", "Yetkazish ma’lumoti: "+(shop.setting(f"fulfill:delivery:{oid}") or "Mijozdan kutilmoqda.")]
     cost=row["actual_cost"]
     if cost is not None:
@@ -102,6 +104,7 @@ def card(shop,row,statuses,next_states):
     else:
         lines.append("\nJami xarajat: hali kiritilmagan.")
     rows=[({"text":"👤 Mijoz profili","url":f"tg://user?id={row['uid']}"},)]
+    rows.extend(payments.options(shop,row))
     if items:
         lines.append("\n🇨🇳 CJ mahsulotlari · saqlangan aniq variantlar")
         for i,item in enumerate(items,1):
@@ -116,7 +119,8 @@ def card(shop,row,statuses,next_states):
         lines.append("\nCJ buyurtma raqami: "+(data.get("order_ref") or "Kiritilmagan"))
         lines.append("CJ tracking: "+(data.get("tracking") or "Kiritilmagan"))
         if row["status"] in OPEN:
-            lines.append("Manzil: tasdiqlangan Xitoy kargo ombori. Joriy narx, aniq variant, mavjudlik, ombor va mijoz to‘lovini xariddan oldin tekshiring. Bot xarid qilmaydi.")
+            warehouse=shop.setting("cj:warehouse:address") if shop.setting("cj:warehouse")=="ok" else ""
+            lines.append("Xitoy ombori: "+(warehouse or "Hali tasdiqlanmagan.")+"\nJoriy narx, aniq variant, mavjudlik, ombor va mijoz to‘lovini xariddan oldin tekshiring. Bot xarid qilmaydi.")
             if row["status"]!="yangi":
                 rows.append((shop.button("✏️ CJ buyurtma raqamini tahrirlash" if data.get("order_ref") else "📦 CJ’dan buyurtma berdim",f"acjref:{oid}"),))
                 if data.get("order_ref"):
@@ -135,6 +139,8 @@ def prompt(shop, row, action):
     if row["status"] not in OPEN or row["status"]=="yangi" or not order_source(shop,row):
         return shop.send(shop.admin,"Avval buyurtmani qabul qiling va CJ manbasini tekshiring.")
     oid=row["id"]
+    if action=="acjref" and (row["payment"]!="paid" or not shop.setting(f"fulfill:delivery:{oid}")):
+        return shop.send(shop.admin,"Avval mijoz to‘lovini tasdiqlang va yetkazish ma’lumotini oling.",reply_markup=shop.keys((shop.button("‹ Buyurtma",f"aorder:{oid}"),)))
     if action=="acjtrack" and not state(shop,oid).get("order_ref"):
         return shop.send(shop.admin,"Avval CJ buyurtma raqamini kiriting.")
     mode="cjref" if action=="acjref" else "cjtrack"
@@ -149,6 +155,8 @@ def input_reference(shop,oid,mode,body,statuses,next_states):
     if not row or row["status"] not in OPEN or row["status"]=="yangi" or not order_source(shop,row):
         return shop.send(shop.admin,"Bu buyurtmani hozir tahrirlab bo‘lmaydi.")
     data=state(shop,oid)
+    if mode=="cjref" and (row["payment"]!="paid" or not shop.setting(f"fulfill:delivery:{oid}")):
+        return shop.send(shop.admin,"Avval mijoz to‘lovini tasdiqlang va yetkazish ma’lumotini oling.")
     if mode=="cjtrack" and not data.get("order_ref"):
         return shop.send(shop.admin,"Avval CJ buyurtma raqamini kiriting.")
     if len(body)>240 or not REFERENCE.fullmatch(body):

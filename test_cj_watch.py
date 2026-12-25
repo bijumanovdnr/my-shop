@@ -44,6 +44,9 @@ class WatchTests(unittest.TestCase):
         client.inspect.side_effect=None
         cj_watch.run(self.app,client,107200)
         self.assertIn("CJ javobida variant mavjud",self.state(1)["pending"])
+        self.assertIsNone(self.app.product(1))
+        self.click(1,"aresume:1")
+        self.click(1,"aresumeok:1")
         p=self.app.product(1)
         self.assertEqual(p["price"],250000)
         self.assertEqual(p["active"],1)

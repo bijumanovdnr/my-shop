@@ -1,6 +1,7 @@
 """Read-only public storefront. All orders are confirmed inside Telegram."""
 import json
 import customer_profile
+import telegram_webhook
 import base64
 import logging
 import re
@@ -26,7 +27,7 @@ CSP = ("default-src 'self'; script-src 'self' https://telegram.org; "
 LOG = logging.getLogger("donwear")
 
 
-def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, api=None, trial=False, database_url=None, bot_token=None):
+def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, api=None, trial=False, database_url=None, bot_token=None, inbox=None):
     assets = {route: ((WEB / name).read_bytes(), mime) for route, (name, mime) in ASSETS.items()}
     assets["/cover.webp"] = (base64.b64decode((WEB / "cover.b64").read_bytes()), "image/webp")
     for season in ("winter","spring","summer","autumn"):
@@ -94,6 +95,26 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
                 except (BrokenPipeError, ConnectionResetError):
                     pass
 
+        def do_POST(self):
+            if urlsplit(self.path).path != telegram_webhook.PATH or not inbox:
+                return self.reply(404,b"Not found","text/plain")
+            secret=self.headers.get("X-Telegram-Bot-Api-Secret-Token","")
+            import hmac
+            if not secret.isascii() or not hmac.compare_digest(secret,inbox.secret):
+                return self.reply(403,b"Forbidden","text/plain")
+            try:
+                size=int(self.headers.get("Content-Length","0"))
+                if not 0<size<=telegram_webhook.MAX_BODY:
+                    return self.reply(413,b"Invalid size","text/plain")
+                self.connection.settimeout(10)
+                raw=self.rfile.read(size)
+                if len(raw)!=size:
+                    return self.reply(400,b"Invalid body","text/plain")
+                status=inbox.accept(secret,raw)
+            except (ValueError,OSError):
+                status=400
+            return self.reply(status,b"ok" if status==200 else b"not accepted","text/plain")
+
         def do_HEAD(self):
             return self.do_GET()
 
@@ -114,6 +135,8 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
                 except sqlite3.Error:
                     return self.reply(503,b'{}',"application/json")
                 return self.reply(200,json.dumps(payload,ensure_ascii=False).encode(),"application/json; charset=utf-8")
+            if route == "/healthz" and inbox and not inbox.ready.is_set():
+                return self.reply(503,b"not ready","text/plain")
             if route == "/healthz" and database_url:
                 return self.reply(200, b"ok", "text/plain")
             if route == "/healthz":
@@ -129,13 +152,13 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
             try:
                 with catalog_reader(db_uri, database_url) as db:
                     if m:
-                        row = db.execute("SELECT photo, (SELECT value FROM settings WHERE key='gallery:' || CAST(products.id AS TEXT)) AS gallery FROM products WHERE id=? AND active=1",
+                        row = db.execute("SELECT photo, (SELECT value FROM settings WHERE key='gallery:' || CAST(products.id AS TEXT)) AS gallery FROM products WHERE id=? AND active=1 AND paused=0",
                                          (int(m[1]),)).fetchone()
                     else:
                         selected=db.execute("SELECT value FROM settings WHERE key='cj:season'").fetchone()
                         season=selected["value"] if selected and selected["value"] in ("winter","spring","summer","autumn") else "winter"
                         rows = db.execute("SELECT id,title,price,sizes,colors,category,photo, (SELECT value FROM settings WHERE key='description:' || CAST(products.id AS TEXT)) AS description, (SELECT value FROM settings WHERE key='sale:' || CAST(products.id AS TEXT)) AS old_price, (SELECT value FROM settings WHERE key='gallery:' || CAST(products.id AS TEXT)) AS gallery FROM products "
-                                          "WHERE active=1 ORDER BY id DESC").fetchall()
+                                          "WHERE active=1 AND paused=0 ORDER BY id DESC").fetchall()
             except sqlite3.Error:
                 return self.reply(503, b"{}", "application/json")
             if m:

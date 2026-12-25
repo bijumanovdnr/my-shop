@@ -5,10 +5,11 @@ import time
 import cj_ai
 import fulfillment
 import cj_watch
+import payments
 
 SECTIONS = {
     24: ("🛍 Mahsulotlar", "Mahsulot qo‘shing yoki mavjud mahsulotni tanlab tahrirlang."),
-    25: ("📦 Buyurtmalar", "Buyurtmani oching: mijoz, CJ manbasi, buyurtma raqami, tracking, holat va xarajat."),
+    25: ("📦 Buyurtmalar", "Buyurtmani oching: mijoz, to‘lov, CJ manbasi, buyurtma raqami, tracking, holat va xarajat."),
     26: ("🤖 AI va Xitoydan import", "Mavsum, auditoriya, AI va kargo sozlamalarini boshqaring."),
     27: ("💰 Moliya", "Hisobot, savdo ustamasi va haqiqiy xarajatlar."),
     28: ("📣 Telegram kanal", "Kanalga e’lonlar va avtomatik post sozlamalari."),
@@ -43,9 +44,11 @@ def menu(shop, section=0):
         desc += "\nKimlar uchun: " + cj_ai.AUDIENCES[cj_ai.audience(shop)]
         desc += "\nImport: " + ("yoqilgan" if enabled else "o‘chirilgan")
         desc += "\nAI: " + (("yoqilgan" if ai else "o‘chirilgan") if cj_ai.configured() else "kalit sozlanmagan")
+        desc += "\nCJ ichki limit: 64 jami so‘rov / 24 soat (qo‘lda va avtomatik)."
         desc += "\nAI ichki limit: " + cj_ai.budget_status(shop,int(time.time())) + " · har so‘rovda 3 tagacha mahsulot"
         desc += "\nKargo: " + (f"${tariff['cargo']}/kg · Xitoy ichki ${tariff['domestic']}" if tariff else "tarif belgilanmagan")
         desc += "\nOmbor: " + ("tasdiqlangan" if warehouse else "tasdiqlanmagan")
+        desc += "\nXitoy ombor manzili: " + ("saqlangan" if shop.setting("cj:warehouse:address") else "kiritilmagan")
         desc += "\n\nFaqat qoralama saralanadi. Siz tasdiqlamaguncha e’lon qilinmaydi."
         rows = [(key("✨ AI tavsiyalari", 14), key("📋 Guruh", 17)),
                 (key("🔎 Yangi qidiruv", 44), key("🔔 CJ nazorati", 45)),
@@ -75,7 +78,7 @@ def listing(shop, orders, page=0):
     rows = shop.db.execute(f"SELECT * FROM {table}{where} ORDER BY id DESC LIMIT 9 OFFSET ?", (page*8,)).fetchall()
     act = "aorder" if orders else "aprod"
     pageact = "aorders" if orders else "aprods"
-    buttons = [(shop.button((f"#{r['id']} · " + ("🔔 " if r["status"]=="yangi" else "") if orders else "")+f"{r['title'][:23]} · {shop.money(r['price'])}", f"{act}:{r['id']}"),) for r in rows[:8]]
+    buttons = [(shop.button((f"#{r['id']} · " + ("🔔 " if r["status"]=="yangi" else "") if orders else "")+f"{r['title'][:23]} · {shop.money(r['price'])}" + (" · ⏸" if not orders and r["paused"] else ""), f"{act}:{r['id']}"),) for r in rows[:8]]
     nav = []
     if page: nav.append(shop.button("‹ Oldingi", f"{pageact}:{page-1}"))
     if len(rows)>8: nav.append(shop.button("Keyingi ›", f"{pageact}:{page+1}"))
@@ -88,9 +91,15 @@ def item(shop, action, ident, extras, source, STATUSES, NEXT):
     if action in ("aprods","aorders"):
         if extras: return
         return listing(shop, action=="aorders", ident)
-    if action in ("aorder","astatus","acost","acjref","acjtrack"):
+    if action in ("aorder","astatus","acost","acjref","acjtrack","apay","apayok"):
         row = shop.db.execute("SELECT * FROM orders WHERE id=?", (ident,)).fetchone()
         if not row: return shop.send(shop.admin, "Buyurtma topilmadi.")
+        if action in ("apay","apayok"):
+            if len(extras)!=1 or not 0<=int(extras[0])<len(payments.CODES): return
+            target=payments.CODES[int(extras[0])]
+            if action=="apay": return payments.prompt(shop,row,target)
+            payments.change(shop,row,target)
+            return fulfillment.card(shop,shop.db.execute("SELECT * FROM orders WHERE id=?",(ident,)).fetchone(),STATUSES,NEXT)
         if action=="astatus":
             if len(extras)!=1 or not 0 <= int(extras[0]) < len(STATUS_CODES): return
             shop.admin_command("/status", f"{ident} {STATUS_CODES[int(extras[0])]}", {}, source)
@@ -103,13 +112,26 @@ def item(shop, action, ident, extras, source, STATUSES, NEXT):
         if action in ("acjref","acjtrack"):
             return fulfillment.prompt(shop,row,action)
         return fulfillment.card(shop,row,STATUSES,NEXT)
-    row=shop.product(ident)
+    row=shop.db.execute("SELECT * FROM products WHERE id=? AND active=1",(ident,)).fetchone()
     if not row: return shop.send(shop.admin, "Mahsulot topilmadi yoki yashirilgan.")
     if action=="aprod":
-        return shop.send(shop.admin, f"🛍 {row['title']}\nNarxi: {shop.money(row['price'])}"+cj_watch.card_status(shop,ident), reply_markup=shop.keys(
-            (shop.button("💰 Narx",f"aprice:{ident}"), shop.button("🏷 Chegirma",f"asale:{ident}")),
-            (shop.button("📷 Rasm qo‘shish",f"aphoto:{ident}"), shop.button("Yashirish",f"ahide:{ident}")),
-            (shop.button("‹ Mahsulotlar","aprods:0"),)))
+        rows=[]
+        if row["paused"]:
+            rows.append((shop.button("▶️ Qayta ochish",f"aresume:{ident}"),))
+        else:
+            rows.extend([(shop.button("💰 Narx",f"aprice:{ident}"),shop.button("🏷 Chegirma",f"asale:{ident}")),
+                         (shop.button("📷 Rasm qo‘shish",f"aphoto:{ident}"),shop.button("Yashirish",f"ahide:{ident}"))])
+        rows.append((shop.button("‹ Mahsulotlar","aprods:0"),))
+        return shop.send(shop.admin,f"🛍 {row['title']}\nNarxi: {shop.money(row['price'])}"+("\n⏸ Buyurtma vaqtincha yopiq." if row["paused"] else "")+cj_watch.card_status(shop,ident),reply_markup=shop.keys(*rows))
+    if action in ("aresume","aresumeok"):
+        if not row["paused"]: return shop.send(shop.admin,"Mahsulot allaqachon ochiq.")
+        if not cj_watch.can_resume(shop,ident):
+            return shop.send(shop.admin,"CJ hali aniq variant mavjudligini ko‘rsatmadi yoki to‘plam donalari yopiq. Navbatdagi tekshiruvni kuting.")
+        if action=="aresume":
+            return shop.send(shop.admin,"CJ’da variant, joriy narx va omborni qo‘lda tekshirdingizmi? Katalog qayta ochiladi; narx avtomatik o‘zgarmaydi.",reply_markup=shop.keys((shop.button("✅ Tekshirdim, ochish",f"aresumeok:{ident}"),),(shop.button("‹ Orqaga",f"aprod:{ident}"),)))
+        if cj_watch.resume(shop,ident):
+            return shop.send(shop.admin,"✅ Buyurtma qayta ochildi.",reply_markup=shop.keys((shop.button("🛍 Mahsulot",f"aprod:{ident}"),)))
+        return shop.send(shop.admin,"Mahsulot holati o‘zgargan. Qayta tekshiring.")
     if action=="ahide":
         return shop.send(shop.admin,"Mahsulotni katalogdan yashirasizmi? Kanal posti o‘chirilmaydi.",reply_markup=shop.keys((shop.button("Ha, yashirish",f"ahideok:{ident}"),),(shop.button("‹ Bekor qilish",f"aprod:{ident}"),)))
     if action=="ahideok": return shop.admin_command("/hide",str(ident),{},source)

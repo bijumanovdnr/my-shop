@@ -34,10 +34,10 @@ def verify(raw, token, now=None):
 
 def profile(db,user):
     uid=int(user['id'])
-    rows=db.execute("SELECT id,title,price,size,color,quantity,status FROM orders WHERE uid=? ORDER BY id DESC LIMIT 50",(uid,)).fetchall()
+    rows=db.execute("SELECT id,title,price,size,color,quantity,status,payment FROM orders WHERE uid=? ORDER BY id DESC LIMIT 50",(uid,)).fetchall()
     counts=db.execute("SELECT COUNT(*) AS total, SUM(CASE WHEN status='yetkazildi' THEN 1 ELSE 0 END) AS done, SUM(CASE WHEN status NOT IN ('yetkazildi','bekor') THEN 1 ELSE 0 END) AS active FROM orders WHERE uid=?",(uid,)).fetchone()
     count=counts['done'] or 0
-    return {'user':user,'orders':[{'id':str(r['id']),'title':r['title'],'price':r['price'],'size':r['size'],'color':r['color'],'quantity':r['quantity'],'status':r['status']} for r in rows],
+    return {'user':user,'orders':[{'id':str(r['id']),'title':r['title'],'price':r['price'],'size':r['size'],'color':r['color'],'quantity':r['quantity'],'status':r['status'],'payment':r['payment']} for r in rows],
             'summary':{'total':int(counts['total']),'active':int(counts['active'] or 0),'delivered':int(count)},'points':int(count),'points_note':'Yetkazilgan har bir buyurtma uchun 1 ball. Hozircha ballar pul yoki chegirma emas.'}
 
 def day_start(now=None):
@@ -48,13 +48,15 @@ def stats(shop):
     start=day_start()
     created=shop.db.execute("SELECT COUNT(*) AS n, COALESCE(SUM(price*quantity),0) AS total FROM orders WHERE created>=? AND status<>'bekor'",(start,)).fetchone()
     done=shop.db.execute("SELECT COUNT(*) AS n, COALESCE(SUM(price*quantity),0) AS total, COALESCE(SUM(CASE WHEN actual_cost IS NOT NULL THEN price*quantity-actual_cost ELSE 0 END),0) AS profit, SUM(CASE WHEN actual_cost IS NULL THEN 1 ELSE 0 END) AS missing FROM orders WHERE completed>=? AND status='yetkazildi'",(start,)).fetchone()
+    paid=shop.db.execute("SELECT COUNT(*) AS n,COALESCE(SUM(price*quantity),0) AS total FROM orders WHERE created>=? AND payment='paid'",(start,)).fetchone()
     top=shop.db.execute("SELECT product,MAX(title) AS title,SUM(quantity) AS qty FROM orders WHERE status='yetkazildi' GROUP BY product ORDER BY qty DESC LIMIT 5").fetchall()
     return shop.send(shop.admin,"📊 Bugungi hisobot (Toshkent vaqti)\n"
         f"Yangi, bekor qilinmagan: {created['n']} ta · {shop.money(created['total'])}\n"
         f"Yetkazilgan: {done['n']} ta · {shop.money(done['total'])}\n"
         f"Xarajati kiritilgan buyurtmalar farqi: {shop.money(done['profit'])}\n"
         f"Xarajati hali noma’lum: {done['missing'] or 0} ta\n"
-        "Faqat kiritilgan haqiqiy xarajatlar hisoblandi; to‘lov tasdiqlanmagan.\n"
+        f"Bugungi buyurtmalardan to‘langan deb belgilangan: {paid['n']} ta · {shop.money(paid['total'])}\n"
+        "To‘lov qo‘lda tasdiqlanadi; hisob bank bilan avtomatik bog‘lanmagan.\n"
         "/cost ID JAMI_XARAJAT — haqiqiy xarajat (so‘m)\n\n"
         "🏆 Yetkazilgan mahsulotlar (jami):\n"+("\n".join(f"{r['title'][:55]} · {r['qty']} dona" for r in top) or "Hali yo‘q."))
 
