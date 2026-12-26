@@ -443,6 +443,7 @@ class Shop:
                 return self.send(uid,"SMM qoralamasi uchun yangi matn yuboring.")
             if num == 54: return loyalty.smm_post(self)
             if num == 43: return admin_ui.wizard_start(self,update["update_id"])
+            if num == 56: return admin_ui.wizard_start(self,update["update_id"],calculated=True)
             if num == 44: return cj_import.request_refresh(self)
             if num == 45:
                 import cj_watch
@@ -599,7 +600,7 @@ class Shop:
             return None
         return chat["id"]
 
-    def admin_command(self, cmd, arg, msg, source):
+    def admin_command(self, cmd, arg, msg, source, manual_supplier=None):
         if cmd == "/cjmargin":
             try:
                 if not arg: self.panel_step=22
@@ -734,6 +735,9 @@ class Shop:
                     " VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source) DO NOTHING", (source if self.relay else None, parts[0], int(parts[1]), json.dumps(options[0]),
                     json.dumps(options[1]), photo, "queued" if queued else "off", source, category))
                 pid = self.db.execute("SELECT id FROM products WHERE source=?", (source,)).fetchone()["id"]
+                if manual_supplier:
+                    self.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",
+                        (f"manual:supplier:{pid}",json.dumps(manual_supplier,ensure_ascii=False)))
             return self.send(self.admin, f"✅ Mahsulot #{pid} muvaffaqiyatli qo‘shildi!\n\n"
                 f"🛍 {parts[0]}\n💰 {self.money(int(parts[1]))}\n"
                 "Katalog va saytda ko‘rishingiz mumkin. /shop"
