@@ -87,9 +87,11 @@ def configure_bot(api, admin, trial=False):
            scope={"type": "chat", "chat_id": admin})
     update("setChatMenuButton", menu_button={"type": "commands"})
     update("setChatMenuButton", chat_id=admin, menu_button={"type": "commands"})
-    description = ("Assalomu alaykum va rahmatullohi va barokatuh! 🤍\n"
-                   "DON WEAR — sizga mos liboslar, qulay katalog va e’tiborli xizmat. "
-                   "Boshlash tugmasini bosing va yoqqan mahsulotingizni tanlang.")
+    description = ("Assalomu alaykum va rahmatullohi va barokatuh! 🤍\n\n"
+                   "DON WEAR oilasiga xush kelibsiz! Classic, Old Money, Oversize va Casual uslubidagi liboslarni kashf eting.\n\n"
+                   "🛍 Boshlash tugmasini bosing: katalogni ko‘ring, yoqqan libosingizni tanlang va buyurtmangizni kuzating.\n\n"
+                   "⏳ Ilk javob ba’zan bir daqiqagacha yoki biroz ko‘proq vaqt olishi mumkin. Sabringiz uchun tashakkur!\n\n"
+                   "Alloh kuningizga va rizqingizga baraka bersin!")
     if trial:
         description += "\nBuyurtma shartlarini do‘kon bilan Telegram’da kelishing."
     update("setMyDescription", description=description)
