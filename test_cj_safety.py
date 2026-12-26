@@ -15,8 +15,8 @@ V={'vid':'V1','option':'Black-M','usd':'2.99','grams':'500','photo':'https://cf.
 class SafetyTests(unittest.TestCase):
     def test_conservative_formula(self):
         q=s.safe_quote(V,CFG,'12200')
-        self.assertEqual(q['billable'],700)
-        self.assertEqual(q['cargo'],'13')
+        self.assertEqual(q['billable'],500)
+        self.assertEqual(q['cargo'],'9.49')
         self.assertGreater(q['high'],q['normal'])
         self.assertGreaterEqual(q['sale'],q['minimum'])
         self.assertGreaterEqual(q['profit'],10000)
@@ -24,6 +24,19 @@ class SafetyTests(unittest.TestCase):
         self.assertGreater(s.sale_price(V,CFG,'14000'),q['sale'])
         self.assertGreater(s.sale_price(V,dict(CFG,domestic='5'), '12200'),q['sale'])
         with self.assertRaises(cj.CJError): s.safe_quote(dict(V,grams='0'),CFG,'12200')
+
+    def test_launch_price_formula_and_owner_markup(self):
+        v={'usd':'8.51','grams':'1220'}
+        cfg={'cargo':'9.49','domestic':'2.49','margin':'20'}
+        q=s.safe_quote(v,cfg,'12171.29')
+        self.assertEqual(q['sale'],370000)
+        self.assertEqual(q['reserve_percent'],'12')
+        self.assertEqual(q['domestic'],'2.49')
+        self.assertEqual(q['cargo'],'9.49')
+        self.assertLess(s.sale_price(v,dict(cfg,margin='5'),'12171.29'),q['sale'])
+        self.assertGreater(s.sale_price(v,dict(cfg,margin='30'),'12171.29'),q['sale'])
+        self.assertGreater(s.sale_price(v,dict(cfg,cargo='13'),'12171.29'),q['sale'])
+        self.assertGreater(s.sale_price(v,dict(cfg,fee_percent='2'),'12171.29'),q['sale'])
 
     def test_material_evidence_and_low_cost_rank(self):
         basic={'pid':'P1','title':'Men winter pants','variants':[V]}

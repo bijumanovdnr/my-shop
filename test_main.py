@@ -272,7 +272,10 @@ class ShopTest(unittest.TestCase):
         with patch("admin_ui.currency_rates",return_value={"CNY":"1700","USD":"12000"}):
             self.msg(1,"CNY 35 0 500",photo=True)
         q=self.app.add_wizard["quote"]
-        self.assertEqual(q["normal"],116440)
+        self.assertEqual(q["normal"],117630)
+        self.assertEqual(q["fee_uzs"],1190)
+        self.assertEqual(q["fee_percent"],"2")
+        self.assertEqual(q["reserve_percent"],"12")
         self.assertGreater(q["sale"],q["high"])
         self.msg(1,"M,L")
         self.msg(1,"Qora")
@@ -295,6 +298,18 @@ class ShopTest(unittest.TestCase):
         self.assertTrue(fulfillment.requires_quote(self.app,{"product":1,"id":999,"size":"M","color":"Qora"}))
         self.assertEqual(self.app.setting("cj:ai:requests","[]"),"[]")
 
+    def test_manual_import_override_fee_tariff_and_margin(self):
+        import admin_ui
+        import cj_import
+        self.app.set_setting("cj:cargo:rate","9.49")
+        self.app.set_setting("cj:margin","20")
+        with __import__('unittest').mock.patch("admin_ui.currency_rates",return_value={"CNY":"1700","USD":"12000"}):
+            q=admin_ui.manual_quote(self.app,"CNY 35 0 500 FEE=0 CARGO=13")
+            self.assertEqual(q["normal"],137500)
+            self.assertEqual(q["fee_uzs"],0)
+            self.assertEqual(q["sale"],185000)
+            with self.assertRaises(cj_import.CJError):
+                admin_ui.manual_quote(self.app,"CNY 35 0 500 FEE=21")
     def test_order_status_from_button(self):
         self.add()
         nonce=self.click(4,"buy:1")

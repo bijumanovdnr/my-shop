@@ -83,7 +83,7 @@ def quote_ok(shop,row,now=None):
     total=row["price"]*row["quantity"]
     return (type(cost) is int and cost>0 and q.get("total")==total
             and type(q.get("at")) is int and 0<=now-q["at"]<=safety.QUOTE_TTL
-            and total-cost>=max(10000*row["quantity"], (cost*15+99)//100))
+            and total>cost)
 
 def quote_prompt(shop,row):
     if row["status"] not in ("yangi","qabul") or not requires_quote(shop,row):

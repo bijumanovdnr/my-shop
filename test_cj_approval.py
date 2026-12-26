@@ -55,7 +55,7 @@ class ApprovalTests(unittest.TestCase):
             self.click(1,ok)
         self.assertEqual(self.count(),1)
         row=self.db.execute('SELECT * FROM products').fetchone()
-        self.assertEqual((row['price'],row['post'],json.loads(row['sizes']),json.loads(row['colors'])),(344000,'queued',['M'],['Qora']))
+        self.assertEqual((row['price'],row['post'],json.loads(row['sizes']),json.loads(row['colors'])),(280000,'queued',['M'],['Qora']))
         self.assertEqual(self.app.setting('description:'+str(row['id'])),'Minimalistik bichim.')
         self.app.publish_one()
         self.app.publish_one()

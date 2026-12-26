@@ -5,9 +5,7 @@ from html import unescape
 import cj_import as cj
 
 D = Decimal
-MIN_MARKUP = D('15')
-EXTRA_UZS = D('10000')
-MIN_PROFIT_UZS = D('10000')
+RESERVE_PERCENT = D('12')
 QUOTE_TTL = 1800
 
 def ceil_to(n, unit):
@@ -18,18 +16,22 @@ def safe_quote(v, config, fx):
         v['usd'], v['grams'], config['domestic'], config['cargo'], fx, config['margin']))
     if not cost or not grams or not cargo or not rate or margin > 500:
         raise cj.CJError('Tarif, kurs, narx yoki vazn yetishmaydi.')
-    # Supplier costs can rise; allow packed/rounded billable weight and a conservative carrier rate.
-    billable = D(ceil_to(max(grams*D('1.30'), grams+D(100)), D(100)))
-    reserved_domestic = max(domestic*D('1.25'), domestic+D(1))
-    reserved_cargo = max(cargo*D('1.10'), D(13)) if cargo == D('9.49') else cargo*D('1.10')
-    normal = (cost+domestic+grams/1000*cargo)*rate
-    high = (cost*D('1.10')+reserved_domestic+billable/1000*reserved_cargo)*rate*D('1.05')+EXTRA_UZS
-    minimum = ceil_to(high+max(high*MIN_MARKUP/100, MIN_PROFIT_UZS), D(1000))
+    # CJ already supplies the upper packed-weight bound. Round once to a gram,
+    # use the actual selected tariff, and apply ONE reserve to total cost.
+    billable = D(ceil_to(grams,D(1)))
+    fee = cj.number(config.get('fee_percent','0'))
+    if fee>100: raise cj.CJError('Konvertatsiya foizini tekshiring.')
+    conversion = (cost+domestic)*rate*fee/100
+    normal = (cost+domestic+billable/1000*cargo)*rate+conversion
+    high = normal*(1+RESERVE_PERCENT/100)
+    minimum = ceil_to(high+D(1),D(1000))
     sale = max(minimum, ceil_to(high*(1+margin/100), D(1000)))
     if sale>999999999: raise cj.CJError('Hisoblangan narx chegaradan tashqarida.')
     return {'normal':ceil_to(normal,D(1)), 'high':ceil_to(high,D(1)), 'billable':int(billable),
-            'cargo':str(reserved_cargo), 'domestic':str(reserved_domestic), 'minimum':minimum,
-            'sale':sale, 'profit':sale-ceil_to(high,D(1))}
+            'cargo':str(cargo), 'domestic':str(domestic), 'minimum':minimum,
+            'sale':sale, 'profit':sale-ceil_to(high,D(1)),
+            'reserve_percent':str(RESERVE_PERCENT),'fee_percent':str(fee),'fee_uzs':ceil_to(conversion,D(1))}
+
 
 def sale_price(v, config, fx): return safe_quote(v,config,fx)['sale']
 
@@ -58,7 +60,7 @@ def rank(data, config=None, fx=None):
             except (cj.CJError, KeyError): pass
     if not prices:
         for v in data['variants']:
-            try: prices.append(int((cj.number(v['usd'])+cj.number(v['grams'])/1000*D(13))*D(12500)))
+            try: prices.append(int((cj.number(v['usd'])+cj.number(v['grams'])/1000*D('9.49'))*D(12500)))
             except (cj.CJError, KeyError): pass
     return (-evidence_rank(data), min(prices, default=10**12),
             -data.get('ai',{}).get('score',0),str(data.get('pid','')))
@@ -104,5 +106,8 @@ def minimum_for_product(shop,ident):
         high=sum(c['high'] for c in components)
         return high+max((high*10+99)//100,30000)
     calc=latest_calc(shop,ident)
-    return calc['minimum'] if calc else 0
+    if calc: return calc['minimum']
+    manual=json.loads(shop.setting('manual:supplier:'+str(ident),'{}')).get('quote',{})
+    # Manual calculated listings also cannot be edited below their saved reserve.
+    return int(manual.get('minimum',0))
 

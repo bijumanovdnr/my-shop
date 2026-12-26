@@ -1119,6 +1119,8 @@ def main():
         shop = Shop(db, api, int(admin), channel, me["username"], public_url, trial=trial)
         if cj_import.configure_cargo(shop, os.environ.get("DONWEAR_CARGO_WAREHOUSE_ADDRESS", "")):
             LOG.info("Cargo warehouse configured; CJ checkout and tariff confirmation pending.")
+        if cj_import.configure_pricing_v2(shop):
+            LOG.info("Pricing launch default applied: 12 percent reserve, 20 percent markup.")
         inbox=telegram_webhook.Inbox(url,token) if hosted_hook else None
         if url:
             LOG.info("PostgreSQL ready. Products=%s Orders=%s",

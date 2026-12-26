@@ -49,6 +49,18 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(self.app.setting("cj:warehouse"), "ok")
             self.assertEqual(json.loads(self.app.setting("cj:tariff")), config)
 
+    def test_pricing_default_once_then_owner_can_change_without_scan(self):
+        self.app.set_setting("cj:margin","30")
+        self.app.set_setting("cj:tariff",json.dumps({"cargo":"9.49","domestic":"0","margin":"30"}))
+        self.app.set_setting("cj:next","12345")
+        self.assertTrue(cj_import.configure_pricing_v2(self.app))
+        self.assertEqual(self.app.setting("cj:margin"),"20")
+        self.assertEqual(json.loads(self.app.setting("cj:tariff"))["margin"],"20")
+        self.msg(1,"/cjmargin 10")
+        self.assertFalse(cj_import.configure_pricing_v2(self.app))
+        self.assertEqual(self.app.setting("cj:margin"),"10")
+        self.assertEqual(self.app.setting("cj:next"),"12345")
+
     def test_cart_delivery_survives_restart_and_payments(self):
         for name in ("Palto","Shim"):
             self.msg(1,f"/add\n{name}\n250000\nM\nQora")

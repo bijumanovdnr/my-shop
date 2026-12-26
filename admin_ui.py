@@ -55,7 +55,7 @@ def menu(shop, section=0):
         if shop.setting("cj:cargo:provider"):
             desc += "\n" + cj_import.cargo_notice(shop)
         desc += "\nXitoy ichki yetkazish: CJ’dan avtomatik, har bir variant tanlanganda. 30 daqiqalik kesh; javob bo‘lmasa e’lon qilinmaydi."
-        desc += "\nUstama: "+str(shop.setting("cj:margin") or tariff.get("margin","belgilanmagan"))+"%"
+        desc += "\nYagona xarajat zaxirasi: 12% · Ustama: "+str(shop.setting("cj:margin") or tariff.get("margin","belgilanmagan"))+"%"
         desc += "\nOmbor: " + ("tasdiqlangan" if warehouse else "tasdiqlanmagan")
         desc += "\nXitoy ombor manzili: " + ("saqlangan" if shop.setting("cj:warehouse:address") else "kiritilmagan")
         desc += "\n\nFaqat qoralama saralanadi. 🧪 Dastlabki 3 tavsiya sinov uchun. Narxlar zaxira bilan; xariddan avval haqiqiy xarajat tekshiriladi. Siz tasdiqlamaguncha e’lon qilinmaydi."
@@ -175,18 +175,28 @@ def currency_rates(shop):
 def manual_quote(shop,body):
     """CNY or USD amount, domestic shipping in same currency, packed grams."""
     import cj_safety
-    fields=body.upper().split()
+    fields=[]; options={}
+    for part in body.upper().split():
+        if "=" not in part:
+            fields.append(part)
+            continue
+        key,val=part.split("=",1)
+        if key not in ("FEE","CARGO") or key in options:
+            raise cj_import.CJError("Qo‘shimcha sozlama: FEE=2 CARGO=9.49")
+        options[key]=cj_import.number(val)
     if len(fields) not in (4,6) or fields[0] not in ("CNY","USD"):
-        raise cj_import.CJError("Masalan: CNY 35 0 500. Agar kursni qo‘lda yozsangiz, oxirida 1 yuan va 1 dollar so‘m kursini kiriting.")
+        raise cj_import.CJError("Masalan: CNY 35 0 500. Ixtiyoriy: FEE=2 CARGO=9.49. Qo‘lda kurs uchun 1 yuan va 1 dollar so‘m kursini ham yozing.")
     curr=fields[0]
     cost,shipping,grams=map(cj_import.number,fields[1:4])
     if cost<=0 or not 1<=grams<=100000:
         raise cj_import.CJError("Mahsulot narxi va qadoqlangan vazn musbat bo‘lsin.")
     tariff=json.loads(shop.setting("cj:tariff","{}"))
-    cargo=tariff.get("cargo") or shop.setting("cj:cargo:rate")
-    margin=tariff.get("margin") or shop.setting("cj:margin")
-    if not cargo or not margin:
+    cargo=options.get("CARGO",shop.setting("cj:cargo:rate") or tariff.get("cargo"))
+    margin=shop.setting("cj:margin") or tariff.get("margin")
+    fee=options.get("FEE",cj_import.number("2"))
+    if not cargo or margin is None or margin=="":
         raise cj_import.CJError("Avval AI va import bo‘limida kargo tarifi va ustamani belgilang.")
+    if fee>20: raise cj_import.CJError("Komissiya 0–20% oralig‘ida bo‘lsin.")
     if len(fields)==6:
         rates=dict(CNY=fields[4],USD=fields[5])
     else:
@@ -198,7 +208,7 @@ def manual_quote(shop,body):
         raise cj_import.CJError("Valyuta kurslarini tekshiring.")
     factor=cny/usd if curr=="CNY" else 1
     q=cj_safety.safe_quote({"usd":cost*factor,"grams":grams},
-                           {"domestic":shipping*factor,"cargo":cargo,"margin":margin},usd)
+                           {"domestic":shipping*factor,"cargo":cargo,"margin":margin,"fee_percent":fee},usd)
     return {**q,"currency":curr,"cost":str(cost),"shipping":str(shipping),"grams":str(grams),
             "cny_rate":str(cny),"usd_rate":str(usd),"markup":str(margin),"base_cargo":str(cargo)}
 
@@ -228,7 +238,7 @@ def wizard_input(shop, nonce, body, msg):
         w.update(name=body,stage="price")
         if w.get("calculated"):
             w["stage"]="cost"
-            return prompt("Narx hisoblash: valyuta, mahsulot narxi, Xitoy ichki yetkazish narxi, qadoqlangan vazn (gramm).\nMasalan: CNY 35 0 500\nUSD ham mumkin. 0 faqat ichki yetkazish haqiqatan bepul bo‘lsa. Skrinshotni shu to‘rtta qiymatni izohiga yozib yuborish ham mumkin.")
+            return prompt("Narx hisoblash: valyuta, mahsulot narxi, Xitoy ichki yetkazish narxi, qadoqlangan vazn (gramm).\nMasalan: CNY 35 0 500\nUSD ham mumkin. 0 faqat ichki yetkazish haqiqatan bepul bo‘lsa. Kartadan konvertatsiya taxmini 2%; o‘zgartirish: FEE=0 yoki FEE=3. Brend/seriya uchun haqiqiy tarifni CARGO=13 yoki CARGO=11.5 qilib yozing. Skrinshotga qiymatlarni izoh qilib yuborish ham mumkin.")
         return prompt("2/6 · Sotuv narxini so‘mda yozing. Masalan: 250000")
     if stage=="cost":
         try: q=manual_quote(shop,body)
@@ -237,7 +247,7 @@ def wizard_input(shop, nonce, body, msg):
         if msg.get("photo"):
             w["reference_photo"]=msg["photo"][-1]["file_id"]
             w["reference_unique"]=msg["photo"][-1].get("file_unique_id")
-        return prompt(f"Hisoblandi: {shop.money(q['sale'])}\nOddiy tannarx: {shop.money(q['normal'])} · zaxirali: {shop.money(q['high'])}\nTanlangan ustama: {q['markup']}% (minimal foyda himoyasi saqlanadi). Kurs rasmiy ma’lumot yoki siz kiritgan kurs; xariddan oldin tekshiriladi.\nO‘lchamlarni vergul bilan yozing: S,M,L,XL")
+        return prompt(f"Hisoblandi: {shop.money(q['sale'])}\nOddiy tannarx: {shop.money(q['normal'])} · zaxirali: {shop.money(q['high'])}\nYagona zaxira: {q['reserve_percent']}% · Ustama: {q['markup']}%\nKonvertatsiya: {q['fee_percent']}% = {shop.money(q['fee_uzs'])} · Kargo: ${q['base_cargo']}/kg\nKurs va haqiqiy komissiya xariddan oldin tekshiriladi.\nO‘lchamlarni vergul bilan yozing: S,M,L,XL")
 
     if stage=="price":
         if not re.fullmatch(r"[1-9][0-9]{0,8}",body): return prompt("Narxni faqat raqam bilan yozing. Masalan: 250000")
@@ -318,7 +328,7 @@ def wizard_review(shop):
         details+="\nRang → rasm:\n"+"\n".join(f"{c}: {mapping[str(i)]+1}-rasm" if str(i) in mapping else f"{c}: biriktirilmagan" for i,c in enumerate(w["colors"].split(",")))
     if w.get("calculated"):
         q=w["quote"]
-        details+="\nManba (faqat admin): "+w["supplier"]+f"\nAsl narx: {q['cost']} {q['currency']} · ichki yetkazish: {q['shipping']} · {q['grams']} g\nZaxirali tannarx: {shop.money(q['high'])} · taxminiy foyda: {shop.money(q['profit'])}\nAniq variant, zaxira va yetkazish xariddan oldin qo‘lda tekshiriladi."
+        details+="\nManba (faqat admin): "+w["supplier"]+f"\nAsl narx: {q['cost']} {q['currency']} · ichki yetkazish: {q['shipping']} · {q['grams']} g\nKonvertatsiya: {q.get('fee_percent','0')}% · Kargo: ${q['base_cargo']}/kg\nZaxirali tannarx: {shop.money(q['high'])} · taxminiy foyda: {shop.money(q['profit'])}\nAniq variant, zaxira va yetkazish xariddan oldin qo‘lda tekshiriladi."
     channel="\n\nAvtopost yoqilgan: tasdiqlasangiz kanal navbatiga ham qo‘shiladi." if shop.setting("autopost")=="on" else "\n\nFaqat katalogga saqlanadi."
     return shop.send(shop.admin,heading+"\n\n"+details+channel,reply_markup=shop.keys((shop.button("✅ Saqlash",f"awconfirm:{w['nonce']}"),),(shop.button("‹ Bekor qilish","manage:24"),)))
 

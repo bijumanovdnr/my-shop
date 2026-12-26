@@ -189,7 +189,7 @@ def quote(shop,ident,client):
     price=calc['sale']
     title=d['ai']['title'][:58]
     details=', '.join(colors)+' · '+', '.join(sizes)
-    result=shop.api.call('sendPhoto',chat_id=shop.admin,photo=v['photo'],caption=f"🧾 E’lon oldidan tekshirish\n{title}\n{details}\nEng yuqori hisob bo‘yicha yagona narx\nOddiy tannarx: {shop.money(calc['normal'])}\nZaxirali tannarx: {shop.money(calc['high'])}\nVazn: {v['grams']} → {calc['billable']} g · kargo zaxira ${calc['cargo']}/kg\nXitoy ichki: ${highest['freight']['usd']} · {highest['freight']['method']} (CJ hisoboti)\nXitoy ichki zaxira: ${calc['domestic']}\nSotuv narxi: {shop.money(price)}\nTaxminiy zaxirali foyda: {shop.money(calc['profit'])}\nAniq xarajat xariddan oldin tasdiqlanadi.\nMijozga mavjudligi va muddat tasdiqlanishi aytiladi."[:1000])
+    result=shop.api.call('sendPhoto',chat_id=shop.admin,photo=v['photo'],caption=f"🧾 E’lon oldidan tekshirish\n{title}\n{details}\nEng yuqori hisob bo‘yicha yagona narx\nOddiy tannarx: {shop.money(calc['normal'])}\n12% yagona zaxira bilan: {shop.money(calc['high'])}\nQadoq vazni: {calc['billable']} g · kargo ${calc['cargo']}/kg\nXitoy ichki: ${highest['freight']['usd']} · {highest['freight']['method']} (CJ hisoboti)\nUstama: {config['margin']}%\nSotuv narxi: {shop.money(price)}\nTaxminiy zaxirali foyda: {shop.money(calc['profit'])}\nAniq xarajat xariddan oldin tasdiqlanadi.\nMijozga mavjudligi va muddat tasdiqlanishi aytiladi."[:1000])
     photos=result.get('photo') or []
     if not photos or not photos[-1].get('file_id'): raise cj.CJError('Rasm saqlanmadi. E’lon berilmadi.')
     files={v['photo']:photos[-1]['file_id']}

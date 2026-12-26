@@ -581,12 +581,26 @@ def cargo_notice(shop):
     return "DTD: 4–7 kun Xitoy omboriga kelganidan boshlab. Bir xil mahsulot 6+ ta: $11.5/kg; brend: $13/kg. CJ ichki jo‘natmasi alohida; har bir SKU va jo‘natma narxini tekshiring."
 
 
+def configure_pricing_v2(shop):
+    """One-time launch default authorized by owner. Never reset later edits or trigger scans."""
+    with shop.db:
+        claim=shop.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",
+                              ("pricing:reserve12:default20","done"))
+        if claim.rowcount!=1: return False
+        config=json.loads(shop.setting("cj:tariff","{}"))
+        shop.set_setting("cj:margin","20")
+        if config:
+            config["margin"]="20"
+            shop.set_setting("cj:tariff",json.dumps(config))
+    return True
+
+
 def set_margin(shop,arg):
     """Owner-selected markup on total landed estimate, not revenue margin."""
     config=json.loads(shop.setting("cj:tariff","{}"))
     if not arg:
         current=config.get("margin",shop.setting("cj:margin",""))
-        return shop.send(shop.admin,"Ustama: "+(str(current)+"%" if current else "belgilanmagan")+"\nUstamaga qancha foiz qo‘yasiz? Masalan: 30 (yoki /cjmargin 30). Narx = tannarx × (1 + ustama/100).",reply_markup=shop.keys((shop.button("‹ Orqaga","manage:0"),)))
+        return shop.send(shop.admin,"Ustama: "+(str(current)+"%" if current else "belgilanmagan")+"\nUstamani kiriting. Masalan: 20 (yoki /cjmargin 20). Narx = haqiqiy tannarx × 1.12 × (1 + ustama/100).",reply_markup=shop.keys((shop.button("‹ Orqaga","manage:0"),)))
     if not re.fullmatch(r"[0-9]{1,3}(?:[.,][0-9]{1,2})?%?",arg.strip()):
         raise CJError("Foizni raqam bilan kiriting: masalan, 30.")
     value=number(arg.strip().rstrip("%").replace(",","."))
@@ -597,8 +611,7 @@ def set_margin(shop,arg):
         if config:
             config["margin"]=margin
             shop.db.execute("UPDATE settings SET value=? WHERE key='cj:tariff'",(json.dumps(config),))
-        shop.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("cj:next","0"))
-    return shop.send(shop.admin,"✅ Ustama "+margin+"% saqlandi. "+("Yangi tasdiqlanadigan mahsulotlarda hisoblanadi." if config else "Kargo tarifi va ombor tasdiqlanishi kerak; CJ ichki narxi avtomatik olinadi.")+" Avvalgi e’lon narxlari o‘zgarmadi.")
+    return shop.send(shop.admin,"✅ Ustama "+margin+"% saqlandi. Yangi hisoblarda 12% yagona zaxira va shu ustama qo‘llanadi. Avvalgi e’lon narxlari o‘zgarmadi.")
 
 def auto_settings(shop,arg,compact=False):
     import cj_ai
@@ -704,7 +717,7 @@ def quote_probe(shop,client,pid):
         "\n"+color+" · "+size+" · "+v.get("sku",v["vid"])+
         "\nMahsulot: $"+v["usd"]+" · "+v["grams"]+" g (CJ qadoq chegarasi bilan)"+
         "\nXitoy ichki: $"+shipping["usd"]+" · "+shipping["method"]+
-        "\nDTD AVIA: $"+config["cargo"]+"/kg · ustama "+config["margin"]+"%"+
+        "\nDTD AVIA: $"+config["cargo"]+"/kg · ustama "+config["margin"]+"% · zaxira 12%"+
         "\nOddiy tannarx: "+shop.money(calculation["normal"])+
         "\nZaxirali tannarx: "+shop.money(calculation["high"])+
         "\nTavsiya sotuv narxi: "+shop.money(calculation["sale"])+
