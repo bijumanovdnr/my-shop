@@ -458,7 +458,7 @@ class Shop:
         if action in ("awcat","awskip","awphotos","awreset","awconfirm"):
             if uid != self.admin: return
             return admin_ui.wizard_callback(self,action,int(value),extras,update["update_id"])
-        if action.startswith("a") and action in ("aprods","aorders","aprod","aorder","astatus","acost","aprice","asale","aphoto","ahide","ahideok","acjref","acjtrack","acjcost","apay","apayok","aresume","aresumeok"):
+        if action.startswith("a") and action in ("aprods","aorders","aprod","aorder","astatus","acost","aprice","asale","aphoto","ahide","ahideok","acjref","acjtrack","acjcost","apay","apayok","aresume","aresumeok","acolors","acolor","acolorpage","acolorsave"):
             if uid != self.admin: return
             self.panel_step = None
             self.add_wizard = None
@@ -1150,6 +1150,8 @@ def main():
                 or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
                 raise SystemExit("WEB_PUBLIC_URL must be a bare public HTTPS site origin.")
         shop = Shop(db, api, int(admin), channel, me["username"], public_url, trial=trial)
+        if admin_ui.repair_first_polo_colors(shop):
+            LOG.info("Corrected manual polo black and gray photo mapping.")
         if cj_import.configure_cargo(shop, os.environ.get("DONWEAR_CARGO_WAREHOUSE_ADDRESS", "")):
             LOG.info("Cargo warehouse configured; CJ checkout and tariff confirmation pending.")
         if cj_import.configure_pricing_v2(shop):
