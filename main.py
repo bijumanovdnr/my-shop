@@ -275,7 +275,7 @@ class Shop:
             if pid is not None and exc.code!=400:
                 self.best_effort(self.admin,f"Kanal posti #{post['message_id']} uchun tugma qo‘shilmadi. Bot huquqini tekshiring.")
 
-    def card(self, chat, product, *, channel=False, edit=False):
+    def card(self, chat, product, *, channel=False, edit=False, photo_index=0, photo_message=None):
         p = product
         text = (f"✨ {p['title']}\n"
                 f"━━━━━━━━━━━━━━━\n"
@@ -295,6 +295,10 @@ class Shop:
             text += "\n\nDonalab e’lon narxi: "+self.money(info["single_total"])+"\nTo‘plam chegirmasi: 5%"
             # The product description identifies exact individual sizes and colours.
 
+        gallery=[p["photo"],*json.loads(self.setting("gallery:"+str(p["id"]),"[]"))]
+        gallery=[x for x in gallery if x][:10]
+        cjmeta=json.loads(self.setting("cj:product:"+str(p["id"]),"{}"))
+        album=channel and cjmeta.get("manual_link") and len(gallery)>1
         if channel:
             if bundle or self.setting("cj:product:"+str(p["id"])):
                 lines=["✨ "+p["title"],"💰 "+self.money(p["price"])]
@@ -307,16 +311,32 @@ class Shop:
                 lines.append("Oldindan buyurtma · Mavjudlik tasdiqlanguncha to‘lamang.")
                 text="\n".join(lines)
             args={"reply_markup":self.channel_buttons(p["id"])}
+            if album:
+                # Telegram albums cannot have inline keyboards; keep a tappable order URL in the first caption.
+                text+="\n🛍 Buyurtma: https://t.me/"+self.username+"?start=p_"+str(p["id"])
+                args={}
         else:
-            args={"reply_markup":self.keys((self.button("🛍 Buyurtma berish", f"buy:{p['id']}"),))}
+            rows=[]
+            if len(gallery)>1:
+                photo_index%=len(gallery)
+                rows.append((self.button("◀",f"photo:{p['id']}:{(photo_index-1)%len(gallery)}"),self.button(f"{photo_index+1}/{len(gallery)}",f"photo:{p['id']}:{photo_index}"),self.button("▶",f"photo:{p['id']}:{(photo_index+1)%len(gallery)}")))
+            rows.append((self.button("🛍 Buyurtma berish", f"buy:{p['id']}"),))
+            args={"reply_markup":self.keys(*rows)}
         if self.trial and not self.relay and not channel and chat != self.admin:
             text += "\n\nHaqiqiy buyurtma hali ochilmagan."
             args = {}
         if edit:
             method, field = ("editMessageCaption","caption") if p["photo"] else ("editMessageText","text")
             return self.api.call(method, chat_id=chat, message_id=p["post_id"], **{field:text}, **args)
-        if p["photo"]:
-            return self.api.call("sendPhoto", chat_id=chat, photo=p["photo"], caption=text, **args)
+        if album:
+            media=[{"type":"photo","media":f,**({"caption":text[:1024]} if i==0 else {})} for i,f in enumerate(gallery)]
+            result=self.api.call("sendMediaGroup",chat_id=chat,media=media)
+            if not isinstance(result,list) or not result or not result[0].get("message_id"): raise TelegramError()
+            return result[0]
+        if gallery:
+            if photo_message is not None:
+                return self.api.call("editMessageMedia",chat_id=chat,message_id=photo_message,media={"type":"photo","media":gallery[photo_index],"caption":text[:1024]},**args)
+            return self.api.call("sendPhoto", chat_id=chat, photo=gallery[photo_index], caption=text, **args)
         return self.send(chat, text, **args)
 
     def catalog(self, uid, page=0):
@@ -528,7 +548,7 @@ class Shop:
             if uid != self.admin: return
             import cj_approval
             return cj_approval.list_reviews(self,num)
-        if action in ("cjview", "cjvariant", "cjapprove", "cjreject", "cjcancel", "cjsave", "cjgroup", "cjclear", "cjlook", "cjlookok"):
+        if action in ("cjview", "cjvariant", "cjretry", "cjapprove", "cjreject", "cjcancel", "cjsave", "cjgroup", "cjclear", "cjlook", "cjlookok"):
             if uid != self.admin: return
             import cj_approval
             return cj_approval.callback(self,action,num,extras,update["update_id"])
@@ -536,6 +556,13 @@ class Shop:
             return web_orders.confirm(self, uid, num, cancel=action == "webstop")
         if action == "page":
             return self.catalog(uid, num)
+        if action=="photo" and len(extras)==1 and msg.get("message_id"):
+            p=self.product(num)
+            if p:
+                try: return self.card(uid,p,photo_index=int(extras[0]),photo_message=msg["message_id"])
+                except TelegramError as exc:
+                    if exc.code!=400: raise
+            return
         if action in ("view", "buy"):
             p = self.product(num)
             if not p:

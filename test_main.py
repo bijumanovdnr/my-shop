@@ -20,6 +20,7 @@ class FakeTelegram:
             return {"status": "administrator", "can_post_messages": self.can_post}
         if params.get("chat_id") == -1004444 and method.startswith("send") and self.fail:
             raise self.fail
+        if method == "sendMediaGroup": return [{"message_id":len(self.actions)*100+i} for i in range(len(params["media"]))]
         return {"message_id": len(self.actions)}
 
 

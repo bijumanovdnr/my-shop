@@ -30,7 +30,7 @@ class ApprovalTests(unittest.TestCase):
         orig=self.api.call
         def call(method,**params):
             r=orig(method,**params)
-            if method=='sendPhoto': r['photo']=[{'file_id':'fakephoto'}]
+            if method=='sendPhoto': r['photo']=[{'file_id':'fakephoto'+str(len(self.api.actions))}]
             return r
         self.api.call=call
     def count(self):
@@ -172,6 +172,18 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(len(self.channel_posts()),0)
         self.app.publish_one()
         self.assertEqual(len(self.channel_posts()),1)
+        method,post=self.channel_posts()[0]
+        self.assertEqual(method,'sendMediaGroup')
+        self.assertEqual(len(post['media']),9)
+        self.assertIn('M, L, XL, 2XL, 3XL',post['media'][0]['caption'])
+        self.assertIn('https://t.me/',post['media'][0]['caption'])
+        self.assertEqual(self.db.execute("SELECT post FROM products").fetchone()['post'],'sent')
+        self.app.card(2,row)
+        nav=self.api.actions[-1][1]['reply_markup']['inline_keyboard'][0]
+        self.assertEqual(nav[1]['text'],'1/9')
+        self.app.handle({'update_id':999,'callback_query':{'id':'cb','from':{'id':2},'message':{'chat':{'type':'private','id':2},'message_id':12},'data':nav[2]['callback_data']}})
+        self.assertEqual(self.api.actions[-1][0],'editMessageMedia')
+        self.assertIn('2/9',str(self.api.actions[-1][1]['reply_markup']))
 
     def test_manual_link_low_quota_and_changed_variants(self):
         import time
@@ -179,9 +191,15 @@ class ApprovalTests(unittest.TestCase):
         self.raw['variants']=[dict(self.raw['variants'][0],vid=f'V{i}',option=f'{c}-{z}') for i,(c,z) in enumerate(((c,z) for c in ('Black','Camel') for z in ('M','L','XL')),1)]
         self.app.set_setting('cj:all:calls',json.dumps([int(time.time())]*59))
         self.msg(1,url)
-        self.assertIn('6 ta aniq variant',self.api.actions[-1][1]['caption'])
+        self.assertIn('6 ta variant · bitta e’lon',self.api.actions[-1][1]['caption'])
         self.app._cj.domestic_freight.assert_not_called()
         variant=self.button()
+        self.assertTrue(variant.startswith('cjretry:'))
+        self.click(1,variant)
+        self.assertIn('hali yetarli emas',self.api.actions[-1][1]['text'])
+        self.app._cj.detail.assert_called_once()
+        self.app._cj.domestic_freight.assert_not_called()
+        self.app.set_setting('cj:all:calls','[]')
         with patch('cj_import.usd_rate',return_value='12500'):
             self.click(1,variant)
             ok=self.button()

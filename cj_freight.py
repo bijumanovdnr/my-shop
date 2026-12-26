@@ -42,10 +42,8 @@ def parse(rows):
     cost,name,days=min(options)
     return {"usd":format(cost.normalize(),"f") if cost else "0","method":name,"days":days}
 
-def get(shop,client,variant,config,now=None):
-    """Cache a single-piece CN→CN quote for the exact VID/price/weight and confirmed warehouse.
-    Cached prices expire, failures are never converted into zero or a generic tariff.
-    """
+def cached(shop,variant,config,now=None):
+    """Read only an unexpired quote for this exact SKU and warehouse."""
     now=int(time.time()) if now is None else now
     vid=variant["vid"]
     if not cj.PID.fullmatch(vid):
@@ -59,6 +57,16 @@ def get(shop,client,variant,config,now=None):
         if isinstance(freight,dict) and freight.get("method") and freight.get("usd") is not None:
             cj.number(freight["usd"])
             return freight
+    return None
+
+def get(shop,client,variant,config,now=None):
+    """Fetch only when the exact cached quote is absent or expired."""
+    now=int(time.time()) if now is None else now
+    hit=cached(shop,variant,config,now)
+    if hit is not None: return hit
+    vid=variant["vid"]
+    identity=[config["warehouse"],vid,str(cj.number(variant["usd"])),str(cj.number(variant["grams"])),variant.get("sku","")]
+    key="cj:freight:"+vid
     freight=client.domestic_freight(vid)
     # Validate even if the caller supplies a different implementation of Client.
     if not isinstance(freight,dict) or not freight.get("method") or freight.get("usd") is None:
