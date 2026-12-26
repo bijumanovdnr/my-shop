@@ -65,8 +65,11 @@ def order_source(shop,row):
     return source(shop,row["product"],row["size"],row["color"])
 
 
+def has_manual_source(shop,row):
+    return bool(shop.setting(f"manual:supplier:{row['product']}"))
+
 def requires_quote(shop,row):
-    return bool(order_source(shop,row) or shop.setting(f"cj:product:{row['product']}") or shop.setting(f"cj:bundle:{row['product']}"))
+    return bool(order_source(shop,row) or shop.setting(f"cj:product:{row['product']}") or shop.setting(f"cj:bundle:{row['product']}") or shop.setting(f"manual:supplier:{row['product']}"))
 
 def quote_ok(shop,row,now=None):
     if not requires_quote(shop,row): return True
@@ -80,9 +83,9 @@ def quote_ok(shop,row,now=None):
 
 def quote_prompt(shop,row):
     if row["status"] not in ("yangi","qabul") or not requires_quote(shop,row):
-        return shop.send(shop.admin,"Bu buyurtmada yangi CJ xarajat tekshiruvi mavjud emas.")
+        return shop.send(shop.admin,"Bu buyurtmada yangi xarajat tekshiruvi mavjud emas.")
     shop.panel_step=("cjcost",row["id"])
-    return shop.send(shop.admin,"CJ checkout, aniq rang/o‘lcham/zaxira, Xitoy ichki yetkazish, DTD qadoqlangan vazn (yuqori taxmin), kurs, konvertatsiya, bojxona va mijozgacha yetkazish: BARCHA donalar uchun ehtiyotkor jami xarajatni so‘mda kiriting. 30 daqiqa amal qiladi. Hozircha pul to‘lamang.")
+    return shop.send(shop.admin,"Platformadagi yakuniy narx, aniq rang/o‘lcham/zaxira, Xitoy ichki yetkazish, DTD qadoqlangan vazn (yuqori taxmin), kurs, konvertatsiya, bojxona va mijozgacha yetkazish: BARCHA donalar uchun ehtiyotkor jami xarajatni so‘mda kiriting. 30 daqiqa amal qiladi. Hozircha pul to‘lamang.")
 
 def save_quote(shop,oid,body,statuses,next_states):
     row=shop.db.execute("SELECT * FROM orders WHERE id=?",(oid,)).fetchone()
@@ -173,6 +176,20 @@ def card(shop,row,statuses,next_states):
                 rows.append((shop.button("✏️ CJ buyurtma raqamini tahrirlash" if data.get("order_ref") else "📦 CJ’dan buyurtma berdim",f"acjref:{oid}"),))
                 if data.get("order_ref"):
                     rows.append((shop.button("🚚 CJ tracking kiritish",f"acjtrack:{oid}"),))
+    elif has_manual_source(shop,row):
+        m=obj(shop,f"manual:supplier:{row['product']}")
+        q=m.get("quote",{})
+        lines.append("\n🇨🇳 Qo‘lda Xitoy manbasi: "+m.get("source",""))
+        lines.append(f"Saqlangan tannarx: {q.get('cost','—')} {q.get('currency','')} · {q.get('grams','—')} g")
+        lines.append("Joriy narx, variant, zaxira va omborni platformada tekshiring.")
+        if row["status"] in ("yangi","qabul"):
+            lines.append("🛡 Xarid oldi tekshiruvi: "+("✅ o‘tgan" if quote_ok(shop,row) else "⛔ tekshirilmagan"))
+            rows.append((shop.button("🛡 Xarid oldi jami xarajat",f"acjcost:{oid}"),))
+        lines.append("Buyurtma raqami: "+(data.get("order_ref") or "Kiritilmagan"))
+        lines.append("Trek raqami: "+(data.get("tracking") or "Kiritilmagan"))
+        if row["status"] in OPEN and row["status"]!="yangi":
+            rows.append((shop.button("📦 Platforma buyurtma raqami",f"acjref:{oid}"),))
+            if data.get("order_ref"): rows.append((shop.button("🚚 Trek raqam kiritish",f"acjtrack:{oid}"),))
     else:
         lines.append("\nCJ manbasi bog‘lanmagan yoki to‘liq emas. Mahsulotni qo‘lda tekshiring; taxminiy bog‘lanish berilmaydi.")
     lines.append("\nHolatni faqat haqiqiy jarayonga mos yangilang. Mijozdan to‘lov avtomatik olinmaydi.")
@@ -184,29 +201,29 @@ def card(shop,row,statuses,next_states):
 
 
 def prompt(shop, row, action):
-    if row["status"] not in OPEN or row["status"]=="yangi" or not order_source(shop,row):
-        return shop.send(shop.admin,"Avval buyurtmani qabul qiling va CJ manbasini tekshiring.")
+    if row["status"] not in OPEN or row["status"]=="yangi" or not (order_source(shop,row) or has_manual_source(shop,row)):
+        return shop.send(shop.admin,"Avval buyurtmani qabul qiling va platforma manbasini tekshiring.")
     oid=row["id"]
     if action=="acjref" and (row["payment"] not in ("paid","partial") or not shop.setting(f"fulfill:delivery:{oid}") or (not state(shop,oid).get("order_ref") and not quote_ok(shop,row))):
         return shop.send(shop.admin,"Avval xarid oldi xarajatini tekshiring, mijoz to‘lovini tasdiqlang va yetkazish ma’lumotini oling.",reply_markup=shop.keys((shop.button("‹ Buyurtma",f"aorder:{oid}"),)))
     if action=="acjtrack" and not state(shop,oid).get("order_ref"):
-        return shop.send(shop.admin,"Avval CJ buyurtma raqamini kiriting.")
+        return shop.send(shop.admin,"Avval platformadagi buyurtma raqamini kiriting.")
     mode="cjref" if action=="acjref" else "cjtrack"
     shop.panel_step=(mode,oid)
-    label="CJ’da haqiqatda buyurtma berganingizdan keyin uning raqamini" if mode=="cjref" else "CJ’dan berilgan kuzatuv raqamini"
+    label="Platformada haqiqatda buyurtma berganingizdan keyin uning raqamini" if mode=="cjref" else "Platformadan berilgan kuzatuv raqamini"
     return shop.send(shop.admin,label+" yozing. Bir nechta bo‘lsa, vergul bilan ajrating. Hech qanday xarid yoki to‘lov bajarilmaydi.",
                      reply_markup=shop.keys((shop.button("‹ Bekor qilish",f"aorder:{oid}"),)))
 
 
 def input_reference(shop,oid,mode,body,statuses,next_states):
     row=shop.db.execute("SELECT * FROM orders WHERE id=?",(oid,)).fetchone()
-    if not row or row["status"] not in OPEN or row["status"]=="yangi" or not order_source(shop,row):
+    if not row or row["status"] not in OPEN or row["status"]=="yangi" or not (order_source(shop,row) or has_manual_source(shop,row)):
         return shop.send(shop.admin,"Bu buyurtmani hozir tahrirlab bo‘lmaydi.")
     data=state(shop,oid)
     if mode=="cjref" and (row["payment"] not in ("paid","partial") or not shop.setting(f"fulfill:delivery:{oid}") or (not data.get("order_ref") and not quote_ok(shop,row))):
         return shop.send(shop.admin,"Avval xarid oldi xarajatini tekshiring, mijoz to‘lovini tasdiqlang va yetkazish ma’lumotini oling.")
     if mode=="cjtrack" and not data.get("order_ref"):
-        return shop.send(shop.admin,"Avval CJ buyurtma raqamini kiriting.")
+        return shop.send(shop.admin,"Avval platformadagi buyurtma raqamini kiriting.")
     if len(body)>240 or not REFERENCE.fullmatch(body):
         shop.panel_step=(mode,oid)
         return shop.send(shop.admin,"Raqam va lotin harflaridan foydalaning. Bir nechta raqamni vergul bilan ajrating.",reply_markup=shop.keys((shop.button("‹ Bekor qilish",f"aorder:{oid}"),)))
@@ -227,3 +244,4 @@ def remind(shop, now=None):
     shop.set_setting("fulfill:reminder:last",now)
     shop.best_effort(shop.admin,"🔔 Ko‘rib chiqilmagan buyurtmalar bor. Boshqaruvdan tekshiring. Alloh ishlaringizga baraka bersin!",
                      reply_markup=shop.keys((shop.button("📦 Buyurtmalar","aorders:0"),)))
+
