@@ -193,6 +193,7 @@ class ShopTest(unittest.TestCase):
         self.click(1,f"awcat:{nonce}:0")
         self.msg(1,"",photo=True)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM products").fetchone()[0],0)
+        self.click(1,f"awphotos:{nonce}")
         self.click(5,f"awconfirm:{nonce}")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM products").fetchone()[0],0)
         self.click(1,f"awconfirm:{nonce}")
@@ -201,6 +202,59 @@ class ShopTest(unittest.TestCase):
         self.assertEqual(row["title"],"Klassik palto")
         self.assertEqual(row["photo"],"test-file-id")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM products").fetchone()[0],1)
+
+    def test_album_color_order_and_customer_photo(self):
+        import json
+        nonce=self.click(1,"manage:43")
+        for value in ("Kurtka","250000","M,L","Qora,Oq,Ko‘k"):
+            self.msg(1,value)
+        self.click(1,f"awcat:{nonce}:0")
+        def photo(uid,mid,file,caption=""):
+            self.sequence+=1
+            self.app.handle({"update_id":self.sequence,"message":{"chat":{"type":"private","id":uid},"from":{"id":uid},"message_id":mid,"media_group_id":"album","caption":caption,"photo":[{"file_id":file}]}})
+        photo(5,100,"not-owner")
+        photo(1,102,"white")
+        photo(1,101,"black")
+        photo(1,103,"blue")
+        for i in range(104,111): photo(1,i,"extra-"+str(i))
+        photo(1,111,"too-many")
+        photo(1,112,"white")
+        self.assertEqual(len(self.app.add_wizard["photos"]),10)
+        self.click(5,f"awphotos:{nonce}")
+        self.assertEqual(self.app.add_wizard["stage"],"photo")
+        self.click(1,f"awconfirm:{nonce}")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM products").fetchone()[0],0)
+        self.click(1,f"awphotos:{nonce}")
+        self.assertIn("Oq: 2-rasm",self.api.actions[-1][1]["text"])
+        self.click(1,f"awconfirm:{nonce}")
+        self.assertEqual(self.app.product(1)["photo"],"black")
+        self.assertEqual(json.loads(self.app.setting("gallery:1"))[0],"white")
+        self.assertEqual(len(json.loads(self.app.setting("gallery:1"))),9)
+        self.assertEqual(json.loads(self.app.setting("colorphotos:1")),{"0":0,"1":1,"2":2})
+        n=self.click(4,"buy:1")
+        self.click(4,f"size:{n}:0")
+        self.click(4,f"color:{n}:1")
+        method,params=self.api.actions[-1]
+        self.assertEqual(method,"sendPhoto")
+        self.assertEqual(params["photo"],"white")
+        self.assertIn("Oq",params["caption"])
+        self.click(4,f"ok:{n}")
+        self.assertEqual(self.db.execute("SELECT color FROM orders").fetchone()[0],"Oq")
+
+    def test_caption_color_priority_and_reset(self):
+        import admin_ui
+        w={"colors":"Qora,Oq","photos":[{"id":"white","order":1,"color":1},{"id":"black","order":2,"color":None}]}
+        self.assertEqual(admin_ui.wizard_gallery(w),(["white","black"],{"1":0,"0":1}))
+        nonce=self.click(1,"manage:43")
+        for value in ("Kurtka","250000","M,L","Qora,Oq"):
+            self.msg(1,value)
+        self.click(1,f"awcat:{nonce}:0")
+        self.msg(1,"",photo=True)
+        self.click(1,f"awreset:{nonce}")
+        self.assertEqual(self.app.add_wizard["photos"],[])
+        self.click(1,f"awskip:{nonce}")
+        self.click(1,f"awconfirm:{nonce}")
+        self.assertIsNone(self.app.product(1)["photo"])
 
     def test_manual_supplier_price_flow_private_and_approval(self):
         import json
@@ -228,6 +282,7 @@ class ShopTest(unittest.TestCase):
         self.sequence+=1
         self.app.handle({"update_id":self.sequence,"message":{"chat":{"type":"private","id":1},"from":{"id":1},"photo":[{"file_id":"clean-photo"}]}})
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM products").fetchone()[0],0)
+        self.click(1,f"awphotos:{nonce}")
         self.click(5,f"awconfirm:{nonce}")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM products").fetchone()[0],0)
         self.click(1,f"awconfirm:{nonce}")

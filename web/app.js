@@ -134,7 +134,7 @@ function select(p) {
     if (code) {const chip=make("i");chip.style.backgroundColor=code;swatch.prepend(chip);}
     return swatch;
   }));
-  syncColors();
+  syncColors(false);
 }
 function favoritesView() {
   const rows = [...favorites].map(find).filter(Boolean);
@@ -407,8 +407,13 @@ for (const d of doc.querySelectorAll("#fav-dialog,#cart-dialog")) d.onclose = ()
 positionTabs();
 
 const palette={qora:"#101010",oq:"#fff",kulrang:"#888",yashil:"#36824b",qizil:"#c33134","ko‘k":"#26539b","ko'k":"#26539b",kok:"#26539b",moviy:"#64bfe7",sariq:"#f5d248",bejeviy:"#d6c6a9",qumrang:"#ceac83",jigarrang:"#754125",pushti:"#e99eba",binafsha:"#8241b3",krem:"#ede1cb"};
-function syncColors(){
-  Array.from(by("swatches").children).forEach((x,i)=>x.setAttribute("aria-pressed",String(i===by("color").selectedIndex)));
+function syncColors(animate=true){
+  const color=by("color").selectedIndex, gallery=by("gallery");
+  Array.from(by("swatches").children).forEach((x,i)=>x.setAttribute("aria-pressed",String(i===color)));
+  const index=selected?.color_photos?.[String(color)];
+  if (Number.isInteger(index) && index>=0 && index<gallery.children.length) {
+    gallery.scrollTo({left:index*gallery.clientWidth,behavior:animate && motion()?"smooth":"auto"});
+  }
 }
 by("color").onchange=syncColors;
 by("share").onclick=()=>{
@@ -421,9 +426,11 @@ function motion(){return !matchMedia("(prefers-reduced-motion: reduce)").matches
 function fly(r){
   if(!motion())return;
   const item=make("img");
-  item.src=selected.photo || selected.gallery?.[0] || "/placeholder.svg";
+  const pictures=[selected.photo,...(selected.gallery || [])].filter(Boolean);
+  item.src=pictures[selected.color_photos?.[String(by("color").selectedIndex)]] || pictures[0] || "/placeholder.svg";
   item.className="flying";doc.body.append(item);
   const x=r.left+r.width/2-22,y=r.top;
   const anim=item.animate([{transform:"translate("+x+"px,"+y+"px)"},{transform:"translate("+(innerWidth/2-22)+"px,"+(innerHeight-92)+"px) scale(.3)",opacity:.2}],{duration:390,easing:"ease-in"});
   anim.onfinish=()=>item.remove();
 }
+

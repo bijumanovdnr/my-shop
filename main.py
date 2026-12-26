@@ -343,9 +343,20 @@ class Shop:
                    f"💰 Jami: {self.money(p['price'])}\n\n"
                    "Hammasi to‘g‘ri bo‘lsa, buyurtmangizni yuboring. "
                    "Do‘kon uni ko‘rib chiqadi. Hozir to‘lov olinmaydi.")
-        self.send(uid, summary, reply_markup=self.keys(
-            (self.button("✅ Buyurtmani yuborish", f"ok:{nonce}"),
-             self.button("Bekor qilish", f"stop:{nonce}")),))
+        keys=self.keys((self.button("✅ Buyurtmani yuborish", f"ok:{nonce}"),
+                        self.button("Bekor qilish", f"stop:{nonce}")),)
+        try:
+            mapping=json.loads(self.setting("colorphotos:"+str(p["id"]),"{}"))
+            index=mapping.get(str(json.loads(p["colors"]).index(draft["color"])))
+            photos=[p["photo"],*json.loads(self.setting("gallery:"+str(p["id"]),"[]"))]
+            if type(index) is int and 0<=index<len(photos) and photos[index]:
+                try:
+                    return self.api.call("sendPhoto",chat_id=uid,photo=photos[index],caption=summary,reply_markup=keys)
+                except TelegramError:
+                    pass
+        except (ValueError,TypeError,AttributeError):
+            pass
+        return self.send(uid,summary,reply_markup=keys)
 
     def callback(self, update):
         q = update["callback_query"]
@@ -413,7 +424,7 @@ class Shop:
                 self.ask_pending.add(uid)
                 return self.send(uid, "Savolingizni yozib yuboring. Inshaalloh, do‘konimiz imkon qadar tez javob beradi. 🤍", reply_markup=self.keys((self.button("‹ Menyu", "menu:0"),)))
             return
-        if action in ("awcat","awskip","awconfirm"):
+        if action in ("awcat","awskip","awphotos","awreset","awconfirm"):
             if uid != self.admin: return
             return admin_ui.wizard_callback(self,action,int(value),extras,update["update_id"])
         if action.startswith("a") and action in ("aprods","aorders","aprod","aorder","astatus","acost","aprice","asale","aphoto","ahide","ahideok","acjref","acjtrack","acjcost","apay","apayok","aresume","aresumeok"):
@@ -600,7 +611,7 @@ class Shop:
             return None
         return chat["id"]
 
-    def admin_command(self, cmd, arg, msg, source, manual_supplier=None):
+    def admin_command(self, cmd, arg, msg, source, manual_supplier=None, product_photos=None):
         if cmd == "/cjmargin":
             try:
                 if not arg: self.panel_step=22
@@ -672,8 +683,8 @@ class Shop:
             key = "gallery:" + arg
             gallery = json.loads(self.setting(key,"[]"))
             image = msg["photo"][-1]["file_id"]
-            if image in gallery or len(gallery) >= 5:
-                return self.send(self.admin,"Rasm bor yoki 5 ta qo‘shimcha rasm limiti to‘lgan.")
+            if image in gallery or len(gallery) >= 9:
+                return self.send(self.admin,"Rasm bor yoki 9 ta qo‘shimcha rasm limiti to‘lgan.")
             self.set_setting(key,json.dumps(gallery+[image]))
             return self.send(self.admin,f"✅ #{arg} uchun rasm saytda saqlandi.")
         if cmd == "/autopost":
@@ -735,6 +746,10 @@ class Shop:
                     " VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source) DO NOTHING", (source if self.relay else None, parts[0], int(parts[1]), json.dumps(options[0]),
                     json.dumps(options[1]), photo, "queued" if queued else "off", source, category))
                 pid = self.db.execute("SELECT id FROM products WHERE source=?", (source,)).fetchone()["id"]
+                if product_photos:
+                    gallery, mapping=product_photos
+                    for key,value in (("gallery:",gallery),("colorphotos:",mapping)):
+                        self.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",(key+str(pid),json.dumps(value)))
                 if manual_supplier:
                     self.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",
                         (f"manual:supplier:{pid}",json.dumps(manual_supplier,ensure_ascii=False)))

@@ -83,7 +83,11 @@ class PublicHTTPTest(unittest.TestCase):
                     "text":f"/add\n{title}\n250000\nM,L\nOq\nustki"}})
             with db:
                 db.execute("UPDATE products SET active=0 WHERE id=2")
-            server=make_http(path,port=0,username="DonWearTestBot",channel="@test_channel")
+            with db:
+                db.execute("UPDATE products SET photo=? WHERE id=1",("private-file-id",))
+            shop.set_setting("gallery:1",json.dumps(["private-gallery-"+str(i) for i in range(9)]))
+            shop.set_setting("colorphotos:1",json.dumps({"0":9}))
+            server=make_http(path,port=0,username="DonWearTestBot",channel="@test_channel",api=FakeTelegram())
             th=threading.Thread(target=server.serve_forever,daemon=True)
             th.start()
             url=f"http://127.0.0.1:{server.server_address[1]}"
@@ -104,6 +108,10 @@ class PublicHTTPTest(unittest.TestCase):
                 self.assertEqual(len(body["products"]),1)
                 self.assertEqual(body["products"][0]["title"],"Kofta")
                 self.assertNotIn("source",body["products"][0])
+                self.assertEqual(body["products"][0]["color_photos"],{"0":9})
+                self.assertEqual(body["products"][0]["gallery"][-1],"/photo/1/9")
+                self.assertNotIn("private-file-id",json.dumps(body))
+                self.assertNotIn("private-gallery",json.dumps(body))
                 for route in ("/orders","/../main.py","/.env","/photo/2"):
                     with self.assertRaises(urllib.error.HTTPError) as caught:
                         urllib.request.urlopen(url+route)
@@ -114,3 +122,4 @@ class PublicHTTPTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

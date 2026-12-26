@@ -233,7 +233,9 @@ def wizard_input(shop, nonce, body, msg):
         try: q=manual_quote(shop,body)
         except cj_import.CJError as err: return prompt(str(err))
         w.update(price=str(q["sale"]),quote=q,stage="sizes")
-        if msg.get("photo"): w["reference_photo"]=msg["photo"][-1]["file_id"]
+        if msg.get("photo"):
+            w["reference_photo"]=msg["photo"][-1]["file_id"]
+            w["reference_unique"]=msg["photo"][-1].get("file_unique_id")
         return prompt(f"Hisoblandi: {shop.money(q['sale'])}\nOddiy tannarx: {shop.money(q['normal'])} · zaxirali: {shop.money(q['high'])}\nTanlangan ustama: {q['markup']}% (minimal foyda himoyasi saqlanadi). Kurs rasmiy ma’lumot yoki siz kiritgan kurs; xariddan oldin tekshiriladi.\nO‘lchamlarni vergul bilan yozing: S,M,L,XL")
 
     if stage=="price":
@@ -243,6 +245,7 @@ def wizard_input(shop, nonce, body, msg):
     if stage in ("sizes","colors"):
         parts=[v.strip() for v in body.split(",")]
         if not 1<=len(parts)<=10 or any(not 1<=len(v)<=20 or "\n" in v for v in parts): return prompt("1–10 ta variant, har biri 20 belgigacha. Vergul bilan ajrating.")
+        if stage=="colors" and len({v.casefold() for v in parts})!=len(parts): return prompt("Rang nomlarini takrorlamang.")
         w[stage]=",".join(parts)
         if stage=="sizes":
             w["stage"]="colors"
@@ -250,19 +253,68 @@ def wizard_input(shop, nonce, body, msg):
         w["stage"]="category"
         return prompt("5/6 · Toifani tanlang:",*((shop.button(label,f"awcat:{nonce}:{i}"),) for i,(label,_) in enumerate(WIZARD_CATEGORIES)),waiting=False)
     if stage=="photo":
-        if w.get("calculated") and not msg.get("photo"): return prompt("Mijozlarga ko‘rinadigan, tannarx yozilmagan mahsulot rasmini yuboring.")
-        if not msg.get("photo"): return prompt("Mahsulot rasmini yuboring yoki rasmsiz davom eting.",(shop.button("Rasmsiz davom etish",f"awskip:{nonce}"),))
-        if w.get("calculated") and w.get("reference_photo")==msg["photo"][-1]["file_id"]:
-            return prompt("Bu tannarx skrinshoti. Mijoz uchun alohida toza rasm yuboring.")
-        w["photo"]=msg["photo"][-1]["file_id"]
-        return wizard_review(shop)
+        if not msg.get("photo"):
+            return wizard_photo_prompt(shop)
+        image=msg["photo"][-1]
+        if w.get("calculated") and (w.get("reference_photo")==image["file_id"] or
+                (w.get("reference_unique") and w["reference_unique"]==image.get("file_unique_id"))):
+            return wizard_photo_prompt(shop,"Bu tannarx skrinshoti. Toza rasm yuboring.")
+        photos=w.setdefault("photos",[])
+        if any(x["id"]==image["file_id"] or (image.get("file_unique_id") and x.get("unique")==image["file_unique_id"]) for x in photos):
+            return wizard_photo_prompt(shop,"Bu rasm avval qo‘shilgan.")
+        if len(photos)>=10:
+            return wizard_photo_prompt(shop,"10 ta rasm limiti to‘ldi.")
+        colors=w["colors"].split(",")
+        color=next((i for i,c in enumerate(colors) if c.casefold()==body.casefold()),None)
+        photos.append({"id":image["file_id"],"unique":image.get("file_unique_id"),"order":msg.get("message_id",len(photos)),"color":color})
+        return wizard_photo_prompt(shop,f"📷 {len(photos)}/10 ta rasm qabul qilindi.")
     return
+
+
+def wizard_photo_prompt(shop, notice=""):
+    w=shop.add_wizard
+    nonce=w["nonce"]
+    shop.panel_step=("wizard",nonce)
+    rows=[]
+    if w.get("photos"):
+        rows.append((shop.button("✅ Rasmlar tayyor",f"awphotos:{nonce}"),))
+        rows.append((shop.button("🔄 Rasmlarni qayta tanlash",f"awreset:{nonce}"),))
+    elif not w.get("calculated"):
+        rows.append((shop.button("Rasmsiz davom etish",f"awskip:{nonce}"),))
+    rows.append((shop.button("‹ Bekor qilish","manage:24"),))
+    return shop.send(shop.admin,(notice+"\n\n" if notice else "")+
+        "📷 Mahsulot rasmlari (1–10 ta)\nBarcha suratlarni bitta albomda yoki alohida yuboring. "
+        "Tannarx ko‘rinmagan toza rasmlar bo‘lsin.\nRanglarga mos tartib: "+w["colors"]+
+        ". Har bir rangning birinchi suratini shu tartibda yuboring; qo‘shimcha rakurslar oxirida. "
+        "Alohida yuborsangiz, izohiga aynan rang nomini yozishingiz ham mumkin.\n"
+        "Hammasi yetib kelgach «Rasmlar tayyor»ni bosing.",reply_markup=shop.keys(*rows))
+
+
+def wizard_gallery(w):
+    photos=sorted(w.get("photos",[]),key=lambda x:x["order"])
+    mapping={}
+    # Explicit colour captions take priority over the ordered default.
+    for i,p in enumerate(photos):
+        if p["color"] is not None:
+            mapping.setdefault(str(p["color"]),i)
+    remaining=(str(i) for i,_ in enumerate(w["colors"].split(",")) if str(i) not in mapping)
+    for i,p in enumerate(photos):
+        if p["color"] is None:
+            color=next(remaining,None)
+            if color is not None: mapping[color]=i
+    return [p["id"] for p in photos],mapping
 
 
 def wizard_review(shop):
     w=shop.add_wizard; w["stage"]="confirm"; shop.panel_step=None
+    photos,mapping=wizard_gallery(w)
+    w["photo"]=photos[0] if photos else None
+    w["gallery"]=photos[1:]
+    w["colorphotos"]=mapping
     heading="✅ Ma’lumotlarni tekshiring"
-    details=f"{w['name']}\nNarx: {shop.money(int(w['price']))}\nO‘lcham: {w['sizes']}\nRang: {w['colors']}\nToifa: {w['category']}\nRasm: "+("bor" if w.get("photo") else "yo‘q")
+    details=f"{w['name']}\nNarx: {shop.money(int(w['price']))}\nO‘lcham: {w['sizes']}\nRang: {w['colors']}\nToifa: {w['category']}\nRasm: "+(f"{len(photos)} ta" if photos else "yo‘q")
+    if photos:
+        details+="\nRang → rasm:\n"+"\n".join(f"{c}: {mapping[str(i)]+1}-rasm" if str(i) in mapping else f"{c}: biriktirilmagan" for i,c in enumerate(w["colors"].split(",")))
     if w.get("calculated"):
         q=w["quote"]
         details+="\nManba (faqat admin): "+w["supplier"]+f"\nAsl narx: {q['cost']} {q['currency']} · ichki yetkazish: {q['shipping']} · {q['grams']} g\nZaxirali tannarx: {shop.money(q['high'])} · taxminiy foyda: {shop.money(q['profit'])}\nAniq variant, zaxira va yetkazish xariddan oldin qo‘lda tekshiriladi."
@@ -276,16 +328,20 @@ def wizard_callback(shop, action, nonce, extras, source):
     if action=="awcat" and w["stage"]=="category" and len(extras)==1 and 0<=int(extras[0])<len(WIZARD_CATEGORIES):
         w.update(category=WIZARD_CATEGORIES[int(extras[0])][1],stage="photo")
         shop.panel_step=("wizard",nonce)
-        if w.get("calculated"):
-            return shop.send(shop.admin,"Mijozlar uchun toza mahsulot rasmini yuboring (tannarx ko‘rinmasin).",reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
-        return shop.send(shop.admin,"6/6 · Mahsulot rasmini yuboring.",reply_markup=shop.keys((shop.button("Rasmsiz davom etish",f"awskip:{nonce}"),),(shop.button("‹ Bekor qilish","manage:24"),)))
-    if action=="awskip" and w["stage"]=="photo" and not extras and not w.get("calculated"):
+        return wizard_photo_prompt(shop)
+    if action=="awreset" and w["stage"]=="photo" and not extras:
+        w["photos"]=[]
+        return wizard_photo_prompt(shop,"Rasmlar tozalandi.")
+    if action=="awphotos" and w["stage"]=="photo" and not extras and w.get("photos"):
+        return wizard_review(shop)
+    if action=="awskip" and w["stage"]=="photo" and not extras and not w.get("calculated") and not w.get("photos"):
         return wizard_review(shop)
     if action=="awconfirm" and w["stage"]=="confirm" and not extras:
         shop.add_wizard=None; shop.panel_step=None
         data="\n".join(w[k] for k in ("name","price","sizes","colors","category"))
         msg={"photo":[{"file_id":w["photo"]}]} if w.get("photo") else {}
+        kwargs={"product_photos":(w["gallery"],w["colorphotos"])}
         if w.get("calculated"):
-            return shop.admin_command("/add",data,msg,source,manual_supplier={"source":w["supplier"],"quote":w["quote"],"reference_photo":w.get("reference_photo","")})
-        return shop.admin_command("/add",data,msg,source)
+            kwargs["manual_supplier"]={"source":w["supplier"],"quote":w["quote"],"reference_photo":w.get("reference_photo","")}
+        return shop.admin_command("/add",data,msg,source,**kwargs)
 

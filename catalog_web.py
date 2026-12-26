@@ -146,7 +146,7 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
                 except sqlite3.Error:
                     return self.reply(503, b"not ready", "text/plain")
                 return self.reply(200, b"ok", "text/plain")
-            m = re.fullmatch(r"/photo/([1-9][0-9]{0,17})(?:/([1-5]))?", route)
+            m = re.fullmatch(r"/photo/([1-9][0-9]{0,17})(?:/([1-9]))?", route)
             if route != "/api/catalog" and not m:
                 return self.reply(404, b"Not found", "text/plain")
             try:
@@ -157,7 +157,7 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
                     else:
                         selected=db.execute("SELECT value FROM settings WHERE key='cj:season'").fetchone()
                         season=selected["value"] if selected and selected["value"] in ("winter","spring","summer","autumn") else "winter"
-                        rows = db.execute("SELECT id,title,price,sizes,colors,category,photo, (SELECT value FROM settings WHERE key='description:' || CAST(products.id AS TEXT)) AS description, (SELECT value FROM settings WHERE key='sale:' || CAST(products.id AS TEXT)) AS old_price, (SELECT value FROM settings WHERE key='gallery:' || CAST(products.id AS TEXT)) AS gallery FROM products "
+                        rows = db.execute("SELECT id,title,price,sizes,colors,category,photo, (SELECT value FROM settings WHERE key='description:' || CAST(products.id AS TEXT)) AS description, (SELECT value FROM settings WHERE key='sale:' || CAST(products.id AS TEXT)) AS old_price, (SELECT value FROM settings WHERE key='gallery:' || CAST(products.id AS TEXT)) AS gallery, (SELECT value FROM settings WHERE key='colorphotos:' || CAST(products.id AS TEXT)) AS colorphotos FROM products "
                                           "WHERE active=1 AND paused=0 ORDER BY id DESC").fetchall()
             except sqlite3.Error:
                 return self.reply(503, b"{}", "application/json")
@@ -173,6 +173,7 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
                                      "description": p["description"] or "",
                                      "old_price": int(p["old_price"] or 0) if str(p["old_price"] or "").isdigit() else 0,
                                      "gallery": [f"/photo/{p['id']}/{n+1}" for n,_ in enumerate(json.loads(p["gallery"] or "[]"))] if api else [],
+                                     "color_photos": json.loads(p["colorphotos"] or "{}") if api and p["photo"] else {},
                                      "category": p["category"], "photo": f"/photo/{p['id']}" if p["photo"] and api else None}
                                     for p in rows]}
             return self.reply(200, json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
@@ -181,4 +182,5 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
         daemon_threads = True
 
     return Server((host, port), Handler)
+
 
