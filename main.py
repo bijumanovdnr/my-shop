@@ -257,9 +257,9 @@ class Shop:
         base=f"https://t.me/{self.username}?start="
         catalog={"text":"✨ Kolleksiyani ko‘rish","url":base+"catalog"}
         if pid is None: return self.keys((catalog,))
-        rows=[({"text":"🛍 Buyurtma berish","url":base+f"p_{pid}"},catalog), ({"text":"💬 Savol berish","url":base+"ask"},)]
+        rows=[({"text":"🛍 Buyurtma berish","url":base+f"p_{pid}"},), ({"text":"Katalog","url":base+"catalog"},{"text":"💬 Savol","url":base+"ask"})]
         review=loyalty.url(self)
-        if review: rows[-1]+=({"text":"⭐ Mijozlar fikri","url":review},)
+        if review: rows[-1]+=({"text":"⭐ Fikrlar","url":review},)
         return self.keys(*rows)
 
     def link_channel_post(self, post, pid=None):
