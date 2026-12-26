@@ -2,6 +2,7 @@
 import json
 import re
 import time
+import urllib.request
 import cj_ai
 import cj_import
 import fulfillment
@@ -35,7 +36,7 @@ def menu(shop, section=0):
                            (shop.button("‹ Mijoz menyusi", "menu:0"),)))
     title, desc = SECTIONS[section]
     if section == 24:
-        rows = [(key("＋ Mahsulot qo‘shish", 43),), (key("🛍 Mahsulotlarim", 30),)]
+        rows = [(key("🇨🇳 Xitoydan qo‘lda + narx hisoblash", 56),), (key("＋ Tayyor sotuv narxi bilan qo‘shish", 43),), (key("🛍 Mahsulotlarim", 30),)]
     elif section == 25:
         rows = [(key("📦 Buyurtmalarni tanlash", 31),)]
     elif section == 26:
@@ -130,7 +131,7 @@ def item(shop, action, ident, extras, source, STATUSES, NEXT):
             rows.extend([(shop.button("💰 Narx",f"aprice:{ident}"),shop.button("🏷 Chegirma",f"asale:{ident}")),
                          (shop.button("📷 Rasm qo‘shish",f"aphoto:{ident}"),shop.button("Yashirish",f"ahide:{ident}"))])
         rows.append((shop.button("‹ Mahsulotlar","aprods:0"),))
-        return shop.send(shop.admin,f"🛍 {row['title']}\nNarxi: {shop.money(row['price'])}"+("\n⏸ Buyurtma vaqtincha yopiq." if row["paused"] else "")+cj_watch.card_status(shop,ident),reply_markup=shop.keys(*rows))
+        return shop.send(shop.admin,f"🛍 {row['title']}\nNarxi: {shop.money(row['price'])}"+("\n⏸ Buyurtma vaqtincha yopiq." if row["paused"] else "")+cj_watch.card_status(shop,ident)+("\nXitoy manbasi: "+fulfillment.obj(shop,f"manual:supplier:{ident}").get("source","") if shop.setting(f"manual:supplier:{ident}") else ""),reply_markup=shop.keys(*rows))
     if action in ("aresume","aresumeok"):
         if not row["paused"]: return shop.send(shop.admin,"Mahsulot allaqachon ochiq.")
         if not cj_watch.can_resume(shop,ident):
@@ -152,9 +153,60 @@ WIZARD_CATEGORIES = (("Ustki kiyim", "ustki"), ("Pastki kiyim", "pastki"),
                      ("Oyoq kiyim", "oyoq"), ("Komplekt", "look"), ("Boshqa", "boshqa"))
 
 
-def wizard_start(shop, nonce):
-    shop.add_wizard = {"nonce": nonce, "stage": "name"}
+def currency_rates(shop):
+    """Daily cached official reference rates, not a bank's actual exchange rate."""
+    now=int(time.time())
+    old=json.loads(shop.setting("manual:rates","{}"))
+    if 0<=now-old.get("at",0)<21600 and old.get("CNY") and old.get("USD"):
+        return old
+    with urllib.request.urlopen("https://cbu.uz/uz/arkhiv-kursov-valyut/json/",timeout=10) as response:
+        rows=json.loads(response.read(500000))
+    rates={"at":now}
+    for code in ("USD","CNY"):
+        row=next(r for r in rows if r["Ccy"]==code)
+        rate=cj_import.number(row["Rate"])/cj_import.number(row["Nominal"])
+        if not 100<rate<100000: raise ValueError("rate")
+        rates[code]=str(rate)
+    shop.set_setting("manual:rates",json.dumps(rates))
+    return rates
+
+
+def manual_quote(shop,body):
+    """CNY or USD amount, domestic shipping in same currency, packed grams."""
+    import cj_safety
+    fields=body.upper().split()
+    if len(fields) not in (4,6) or fields[0] not in ("CNY","USD"):
+        raise cj_import.CJError("Masalan: CNY 35 0 500. Agar kursni qo‘lda yozsangiz, oxirida 1 yuan va 1 dollar so‘m kursini kiriting.")
+    curr=fields[0]
+    cost,shipping,grams=map(cj_import.number,fields[1:4])
+    if cost<=0 or not 1<=grams<=100000:
+        raise cj_import.CJError("Mahsulot narxi va qadoqlangan vazn musbat bo‘lsin.")
+    tariff=json.loads(shop.setting("cj:tariff","{}"))
+    cargo=tariff.get("cargo") or shop.setting("cj:cargo:rate")
+    margin=tariff.get("margin") or shop.setting("cj:margin")
+    if not cargo or not margin:
+        raise cj_import.CJError("Avval AI va import bo‘limida kargo tarifi va ustamani belgilang.")
+    if len(fields)==6:
+        rates=dict(CNY=fields[4],USD=fields[5])
+    else:
+        try: rates=currency_rates(shop)
+        except Exception:
+            raise cj_import.CJError("Kurs olinmadi. Oxiriga 1 yuan va 1 dollar uchun amaldagi so‘m kursini qo‘shib yozing.") from None
+    cny,usd=map(cj_import.number,(rates["CNY"],rates["USD"]))
+    if not 100<cny<100000 or not 1000<usd<100000:
+        raise cj_import.CJError("Valyuta kurslarini tekshiring.")
+    factor=cny/usd if curr=="CNY" else 1
+    q=cj_safety.safe_quote({"usd":cost*factor,"grams":grams},
+                           {"domestic":shipping*factor,"cargo":cargo,"margin":margin},usd)
+    return {**q,"currency":curr,"cost":str(cost),"shipping":str(shipping),"grams":str(grams),
+            "cny_rate":str(cny),"usd_rate":str(usd),"markup":str(margin),"base_cargo":str(cargo)}
+
+
+def wizard_start(shop, nonce, calculated=False):
+    shop.add_wizard = {"nonce": nonce, "stage": "supplier" if calculated else "name", "calculated":calculated}
     shop.panel_step = ("wizard", nonce)
+    if calculated:
+        return shop.send(shop.admin,"🇨🇳 Qo‘lda import · Manba\nPlatforma nomi va mahsulot havolasini yozing. Masalan: Pinduoduo | https://...\nHavola bo‘lmasa faqat platforma nomini yozing.",reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
     return shop.send(shop.admin, "🛍 Mahsulot qo‘shish · 1/6\nMahsulot nomini yozing.", reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
 
 
@@ -165,10 +217,25 @@ def wizard_input(shop, nonce, body, msg):
         shop.panel_step=("wizard",nonce) if waiting else None
         return shop.send(shop.admin,text,reply_markup=shop.keys(*rows,(shop.button("‹ Bekor qilish","manage:24"),)))
     stage=w["stage"]
+    if stage=="supplier":
+        supplier=body.strip()
+        if not 2<=len(supplier)<=500 or "\n" in supplier: return prompt("Platforma nomini va ixtiyoriy havolasini bitta qatorda yozing.")
+        w.update(supplier=supplier,stage="name")
+        return prompt("Mahsulotning o‘zbekcha nomini yozing.")
     if stage=="name":
         if not 1<=len(body)<=85 or "\n" in body: return prompt("Nomni bitta qatorda (85 belgigacha) kiriting.")
         w.update(name=body,stage="price")
+        if w.get("calculated"):
+            w["stage"]="cost"
+            return prompt("Narx hisoblash: valyuta, mahsulot narxi, Xitoy ichki yetkazish narxi, qadoqlangan vazn (gramm).\nMasalan: CNY 35 0 500\nUSD ham mumkin. 0 faqat ichki yetkazish haqiqatan bepul bo‘lsa. Skrinshotni shu to‘rtta qiymatni izohiga yozib yuborish ham mumkin.")
         return prompt("2/6 · Sotuv narxini so‘mda yozing. Masalan: 250000")
+    if stage=="cost":
+        try: q=manual_quote(shop,body)
+        except cj_import.CJError as err: return prompt(str(err))
+        w.update(price=str(q["sale"]),quote=q,stage="sizes")
+        if msg.get("photo"): w["reference_photo"]=msg["photo"][-1]["file_id"]
+        return prompt(f"Hisoblandi: {shop.money(q['sale'])}\nOddiy tannarx: {shop.money(q['normal'])} · zaxirali: {shop.money(q['high'])}\nTanlangan ustama: {q['markup']}% (minimal foyda himoyasi saqlanadi). Kurs rasmiy ma’lumot yoki siz kiritgan kurs; xariddan oldin tekshiriladi.\nO‘lchamlarni vergul bilan yozing: S,M,L,XL")
+
     if stage=="price":
         if not re.fullmatch(r"[1-9][0-9]{0,8}",body): return prompt("Narxni faqat raqam bilan yozing. Masalan: 250000")
         w.update(price=body,stage="sizes")
@@ -183,7 +250,10 @@ def wizard_input(shop, nonce, body, msg):
         w["stage"]="category"
         return prompt("5/6 · Toifani tanlang:",*((shop.button(label,f"awcat:{nonce}:{i}"),) for i,(label,_) in enumerate(WIZARD_CATEGORIES)),waiting=False)
     if stage=="photo":
+        if w.get("calculated") and not msg.get("photo"): return prompt("Mijozlarga ko‘rinadigan, tannarx yozilmagan mahsulot rasmini yuboring.")
         if not msg.get("photo"): return prompt("Mahsulot rasmini yuboring yoki rasmsiz davom eting.",(shop.button("Rasmsiz davom etish",f"awskip:{nonce}"),))
+        if w.get("calculated") and w.get("reference_photo")==msg["photo"][-1]["file_id"]:
+            return prompt("Bu tannarx skrinshoti. Mijoz uchun alohida toza rasm yuboring.")
         w["photo"]=msg["photo"][-1]["file_id"]
         return wizard_review(shop)
     return
@@ -193,6 +263,9 @@ def wizard_review(shop):
     w=shop.add_wizard; w["stage"]="confirm"; shop.panel_step=None
     heading="✅ Ma’lumotlarni tekshiring"
     details=f"{w['name']}\nNarx: {shop.money(int(w['price']))}\nO‘lcham: {w['sizes']}\nRang: {w['colors']}\nToifa: {w['category']}\nRasm: "+("bor" if w.get("photo") else "yo‘q")
+    if w.get("calculated"):
+        q=w["quote"]
+        details+="\nManba (faqat admin): "+w["supplier"]+f"\nAsl narx: {q['cost']} {q['currency']} · ichki yetkazish: {q['shipping']} · {q['grams']} g\nZaxirali tannarx: {shop.money(q['high'])} · taxminiy foyda: {shop.money(q['profit'])}\nAniq variant, zaxira va yetkazish xariddan oldin qo‘lda tekshiriladi."
     channel="\n\nAvtopost yoqilgan: tasdiqlasangiz kanal navbatiga ham qo‘shiladi." if shop.setting("autopost")=="on" else "\n\nFaqat katalogga saqlanadi."
     return shop.send(shop.admin,heading+"\n\n"+details+channel,reply_markup=shop.keys((shop.button("✅ Saqlash",f"awconfirm:{w['nonce']}"),),(shop.button("‹ Bekor qilish","manage:24"),)))
 
@@ -203,11 +276,16 @@ def wizard_callback(shop, action, nonce, extras, source):
     if action=="awcat" and w["stage"]=="category" and len(extras)==1 and 0<=int(extras[0])<len(WIZARD_CATEGORIES):
         w.update(category=WIZARD_CATEGORIES[int(extras[0])][1],stage="photo")
         shop.panel_step=("wizard",nonce)
+        if w.get("calculated"):
+            return shop.send(shop.admin,"Mijozlar uchun toza mahsulot rasmini yuboring (tannarx ko‘rinmasin).",reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
         return shop.send(shop.admin,"6/6 · Mahsulot rasmini yuboring.",reply_markup=shop.keys((shop.button("Rasmsiz davom etish",f"awskip:{nonce}"),),(shop.button("‹ Bekor qilish","manage:24"),)))
-    if action=="awskip" and w["stage"]=="photo" and not extras:
+    if action=="awskip" and w["stage"]=="photo" and not extras and not w.get("calculated"):
         return wizard_review(shop)
     if action=="awconfirm" and w["stage"]=="confirm" and not extras:
         shop.add_wizard=None; shop.panel_step=None
         data="\n".join(w[k] for k in ("name","price","sizes","colors","category"))
-        return shop.admin_command("/add",data,{"photo":[{"file_id":w["photo"]}]} if w.get("photo") else {},source)
+        msg={"photo":[{"file_id":w["photo"]}]} if w.get("photo") else {}
+        if w.get("calculated"):
+            return shop.admin_command("/add",data,msg,source,manual_supplier={"source":w["supplier"],"quote":w["quote"],"reference_photo":w.get("reference_photo","")})
+        return shop.admin_command("/add",data,msg,source)
 
