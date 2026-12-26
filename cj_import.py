@@ -110,6 +110,20 @@ def cn_unavailable(variant):
                (quantity(r.get("cjInventory"))==0 and quantity(r.get("factoryInventory"))==0)
                for r in cn)
 
+def variant_diagnostics(value,pid):
+    if not isinstance(value,list):
+        return {"type":type(value).__name__,"keys":sorted(str(k)[:50] for k in value)[:15] if isinstance(value,dict) else []}
+    result={"count":len(value),"rows":[]}
+    for v in value[:3]:
+        if not isinstance(v,dict):
+            result["rows"].append({"type":type(v).__name__})
+            continue
+        result["rows"].append({"keys":sorted(str(k)[:50] for k in v)[:40],
+            "pid_matches":str(v.get("pid",""))==pid,"vid_valid":bool(PID.fullmatch(str(v.get("vid","")))),
+            "price":text(v.get("variantSellPrice"),35),"weight":text(v.get("variantWeight"),35),
+            "packing":text(v.get("packingWeight"),35),"cn_unavailable":cn_unavailable(v)})
+    return result
+
 def parse_variants(data, rows):
     result=[]
     for v in rows:
@@ -215,6 +229,7 @@ class Client:
         variants=parse_variants(data,rows)
         blocked={str(v["vid"]) for v in rows if isinstance(v,dict) and v.get("vid") and cn_unavailable(v)}
         original={str(v["vid"]):v for v in rows if isinstance(v,dict) and v.get("vid")}
+        extra=None
         # One extra read only on demand, not in the periodic scan, and only when
         # variant details are incomplete. Never revive known unavailable variants.
         if not variants and not self.background and (not original or set(original)-blocked):
@@ -231,6 +246,10 @@ class Client:
                     merged.append(combined)
                 variants=parse_variants(data,merged)
         if not variants:
+            if not self.background:
+                LOG.info("CJ variant diagnostic pid=%s primary=%s fallback=%s productWeight=%s packWeight=%s",
+                         pid,variant_diagnostics(raw,pid),variant_diagnostics(extra,pid),
+                         text(data.get("productWeight"),35),text(data.get("packWeight") or data.get("packingWeight"),35))
             if original and set(original)<=blocked:
                 raise CJError("CJ Xitoyda sotish uchun mavjud variant qaytarmadi. Boshqa mahsulotni tanlang.")
             raise CJError("CJ aniq variant narxi yoki vaznini qaytarmadi. E’lon berilmadi; boshqa mahsulotni tanlang.")
