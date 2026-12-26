@@ -202,6 +202,44 @@ class ShopTest(unittest.TestCase):
         self.assertEqual(row["photo"],"test-file-id")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM products").fetchone()[0],1)
 
+    def test_manual_supplier_price_flow_private_and_approval(self):
+        import json
+        import fulfillment
+        from unittest.mock import patch
+        self.app.set_setting("cj:cargo:rate","9.49")
+        self.app.set_setting("cj:margin","30")
+        self.click(5,"manage:56")
+        self.assertIsNone(self.app.add_wizard)
+        nonce=self.click(1,"manage:56")
+        self.msg(1,"Pinduoduo | supplier-link")
+        self.msg(1,"Klassik sviter")
+        self.msg(1,"CNY 35 -1 500")
+        self.assertEqual(self.app.add_wizard["stage"],"cost")
+        with patch("admin_ui.currency_rates",return_value={"CNY":"1700","USD":"12000"}):
+            self.msg(1,"CNY 35 0 500",photo=True)
+        q=self.app.add_wizard["quote"]
+        self.assertEqual(q["normal"],116440)
+        self.assertGreater(q["sale"],q["high"])
+        self.msg(1,"M,L")
+        self.msg(1,"Qora")
+        self.click(1,f"awcat:{nonce}:0")
+        self.msg(1,"",photo=True)
+        self.assertEqual(self.app.add_wizard["stage"],"photo")
+        self.sequence+=1
+        self.app.handle({"update_id":self.sequence,"message":{"chat":{"type":"private","id":1},"from":{"id":1},"photo":[{"file_id":"clean-photo"}]}})
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM products").fetchone()[0],0)
+        self.click(5,f"awconfirm:{nonce}")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM products").fetchone()[0],0)
+        self.click(1,f"awconfirm:{nonce}")
+        row=self.app.product(1)
+        self.assertEqual(row["photo"],"clean-photo")
+        self.assertEqual(row["price"],q["sale"])
+        m=json.loads(self.app.setting("manual:supplier:1"))
+        self.assertEqual(m["reference_photo"],"test-file-id")
+        self.assertEqual(m["source"],"Pinduoduo | supplier-link")
+        self.assertTrue(fulfillment.requires_quote(self.app,{"product":1,"id":999,"size":"M","color":"Qora"}))
+        self.assertEqual(self.app.setting("cj:ai:requests","[]"),"[]")
+
     def test_order_status_from_button(self):
         self.add()
         nonce=self.click(4,"buy:1")
@@ -362,4 +400,5 @@ class RelayTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 
