@@ -25,6 +25,20 @@ class CJTests(unittest.TestCase):
         self.assertEqual(self.shop.setting("cj:last"),"P1")
         self.assertEqual(self.db.execute("SELECT count(*) FROM products").fetchone()[0],0)
         self.assertEqual(self.api.actions,[])
+    def test_real_cj_pack_weight_range(self):
+        # Actual supplier format observed on a second coat: all variant prices
+        # and weights were present but the shared packed weight was a range.
+        data={**self.data,"packWeight":"1073.00-1220.00","variants":[
+            {"vid":"V1","pid":"P1","variantWeight":"1073.0","variantSellPrice":"12.33","variantKey":"Black-L"}]}
+        with patch.object(self.client,"request",return_value=data) as request:
+            v=self.client.detail("P1")["variants"][0]
+            self.assertEqual(v["grams"],"1220.00")
+            self.assertEqual(v["usd"],"12.33")
+            self.assertEqual(self.client.inspect("P1")["variants"]["V1"]["grams"],"1220")
+            self.assertEqual(request.call_count,2)
+        self.assertEqual(str(__import__("cj_import").packed_grams({"variantWeight":"500"},{"packWeight":"n/a"})),"500")
+        self.assertEqual(__import__("cj_import").packed_grams({},{"packWeight":"1200-1000"}),0)
+
     def test_factory_stock_and_unfiltered_detail(self):
         row=self.data["variants"][0]
         row["inventories"]=[{"countryCode":"CN","totalInventory":0,"cjInventory":0,"factoryInventory":12}]

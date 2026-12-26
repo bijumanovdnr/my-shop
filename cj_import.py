@@ -110,19 +110,27 @@ def cn_unavailable(variant):
                (quantity(r.get("cjInventory"))==0 and quantity(r.get("factoryInventory"))==0)
                for r in cn)
 
-def variant_diagnostics(value,pid):
-    if not isinstance(value,list):
-        return {"type":type(value).__name__,"keys":sorted(str(k)[:50] for k in value)[:15] if isinstance(value,dict) else []}
-    result={"count":len(value),"rows":[]}
-    for v in value[:3]:
-        if not isinstance(v,dict):
-            result["rows"].append({"type":type(v).__name__})
-            continue
-        result["rows"].append({"keys":sorted(str(k)[:50] for k in v)[:40],
-            "pid_matches":str(v.get("pid",""))==pid,"vid_valid":bool(PID.fullmatch(str(v.get("vid","")))),
-            "price":text(v.get("variantSellPrice"),35),"weight":text(v.get("variantWeight"),35),
-            "packing":text(v.get("packingWeight"),35),"cn_unavailable":cn_unavailable(v)})
-    return result
+def packed_grams(variant,product):
+    """Use documented grams, including the conservative upper end of a CJ weight range.
+
+    CJ returns product-level packWeight as e.g. "1073.00-1220.00".
+    Keep the exact variant weight and use the largest valid supplied packed bound.
+    A malformed optional field cannot erase otherwise valid supplier weight data.
+    """
+    values=[]
+    for value in (variant.get("packingWeight"),variant.get("variantWeight"),product.get("packingWeight"),product.get("packWeight")):
+        if value is None or value=="": continue
+        try:
+            match=re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)\s*",str(value))
+            if match:
+                lo,hi=map(number,match.groups())
+                if not 0<lo<=hi: continue
+                weight=hi
+            else:
+                weight=number(value)
+            if weight>0: values.append(weight)
+        except CJError: continue
+    return max(values,default=Decimal(0))
 
 def parse_variants(data, rows):
     result=[]
@@ -131,7 +139,7 @@ def parse_variants(data, rows):
             continue
         try:
             cost=number(v.get("variantSellPrice"))
-            grams=max(number(w) for w in (v.get("packingWeight"),v.get("variantWeight"),data.get("packingWeight"),data.get("packWeight")) if w is not None and w!="")
+            grams=packed_grams(v,data)
             if not cost or not grams: continue
         except (CJError,ValueError): continue
         photo=v.get("variantImage") or data.get("bigImage") or ""
@@ -247,9 +255,7 @@ class Client:
                 variants=parse_variants(data,merged)
         if not variants:
             if not self.background:
-                LOG.info("CJ variant diagnostic pid=%s primary=%s fallback=%s productWeight=%s packWeight=%s",
-                         pid,variant_diagnostics(raw,pid),variant_diagnostics(extra,pid),
-                         text(data.get("productWeight"),35),text(data.get("packWeight") or data.get("packingWeight"),35))
+                LOG.info("CJ variant data incomplete: primary=%d fallback=%d",len(rows),len(extra) if isinstance(extra,list) else 0)
             if original and set(original)<=blocked:
                 raise CJError("CJ Xitoyda sotish uchun mavjud variant qaytarmadi. Boshqa mahsulotni tanlang.")
             raise CJError("CJ aniq variant narxi yoki vaznini qaytarmadi. E’lon berilmadi; boshqa mahsulotni tanlang.")
@@ -273,7 +279,7 @@ class Client:
                 raise CJError("CJ nazorati: variant javobi noaniq.")
             zero=cn_unavailable(v)
             result[str(v["vid"])]={"usd":decimal(v.get("variantSellPrice")),
-                "grams":decimal(max((number(w) for w in (v.get("packingWeight"),v.get("variantWeight"),data.get("packingWeight"),data.get("packWeight")) if w is not None and w!=""),default=0)),
+                "grams":decimal(packed_grams(v,data)),
                 "option":text(v.get("variantKey") or v.get("variantNameEn"),100),"cn_zero":zero}
         return {"availability":"found","variants":result}
 
@@ -696,7 +702,7 @@ def quote_probe(shop,client,pid):
     _,size,color=cj_approval.options(v,data["title"])
     return shop.send(shop.admin,"🧪 CJ narx sinovi (maxfiy)\n"+data["title"]+
         "\n"+color+" · "+size+" · "+v.get("sku",v["vid"])+
-        "\nMahsulot: $"+v["usd"]+" · "+v["grams"]+" g"+
+        "\nMahsulot: $"+v["usd"]+" · "+v["grams"]+" g (CJ qadoq chegarasi bilan)"+
         "\nXitoy ichki: $"+shipping["usd"]+" · "+shipping["method"]+
         "\nDTD AVIA: $"+config["cargo"]+"/kg · ustama "+config["margin"]+"%"+
         "\nOddiy tannarx: "+shop.money(calculation["normal"])+
