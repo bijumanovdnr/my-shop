@@ -171,6 +171,8 @@ class Client:
                 grams=max(number(w) for w in (v.get("packingWeight"),v.get("variantWeight"),data.get("packingWeight"),data.get("packWeight")) if w is not None and w!="")
                 if not cost or not grams: continue
             except (CJError,ValueError): continue
+            cn=[r for r in (v.get("inventories") or []) if isinstance(r,dict) and r.get("countryCode")=="CN"]
+            if cn and all(type(r.get("totalInventory")) is int and r["totalInventory"]==0 for r in cn): continue
             photo=v.get("variantImage") or data.get("bigImage") or ""
             result["variants"].append({"vid":str(v["vid"]),"option":text(v.get("variantKey") or v.get("variantNameEn"),100),
                 "usd":str(cost),"grams":str(grams),"photo":photo if valid_photo(photo) else ""})

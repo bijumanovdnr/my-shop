@@ -1,4 +1,4 @@
-"""Owner-approved, exact-variant three-piece outfits; no supplier ordering or payment."""
+"""Owner-approved, exact-variant three or four piece outfits; no supplier ordering or payment."""
 import itertools
 import json
 from decimal import Decimal
@@ -11,11 +11,11 @@ NEUTRAL={'Qora','Oq','Bej','Jigarrang','Qahvarang','Kulrang','To‘q kulrang','O
 TYPES=('ustki','pastki','oyoq')
 
 def proposals(shop,rows):
-    """Offer at most 4 outfits + 6 singles, never invent variants or combine audiences."""
+    """Offer at most 3 outfits, never invent variants or combine audiences."""
     groups=[]
     for group in ('men','women'):
         results=[]
-        pools={c:[] for c in TYPES}
+        pools={c:[] for c in (*TYPES,'boshqa')}
         for d in rows:
             if d.get('audience','men')!=group: continue
             cat=ap.category(d['title'])
@@ -23,21 +23,31 @@ def proposals(shop,rows):
             vs=[]
             for v in ap.eligible(shop,d):
                 _,size,color=ap.options(v,d['title'])
-                if color in NEUTRAL:
+                if color in NEUTRAL or (cat=='boshqa' and color in ('Kumush','Oltin')):
                     vs.append((v,size,color))
             if vs: pools[cat].append((d,vs[:32]))
         # Each proposed outfit uses distinct products with at least one explicitly compatible size.
         for trio in itertools.product(*(pools[c][:6] for c in TYPES)):
             if len(results)>=4: break
             tops,bottoms,shoes=trio
-            variants=next(((t,b,s) for t in tops[1] for b in bottoms[1] for s in shoes[1] if t[1]==b[1] and s[1].isdigit()),None)
+            variants=next(((t,b,s) for t in tops[1] for b in bottoms[1] for s in shoes[1] if t[1]==b[1] and (s[1].startswith('EU') or s[1].isdigit())),None)
             if not variants: continue
+            if pools['boshqa']:
+                palette={v[2] for v in variants}
+                options=[(d,v) for d,vs in pools['boshqa'] for v in vs]
+                def match(pair):
+                    color=pair[1][2]
+                    return (color==variants[2][2],color in palette,color in ('Kumush','Oltin'))
+                accessory,choice=max(options,key=match)
+                extra=(accessory,[choice])
+                trio=(*trio,extra)
+                variants=(*variants,extra[1][0])
             items=[]
-            for (d,_),(v,size,color),cat in zip(trio,variants,TYPES):
+            for (d,_),(v,size,color),cat in zip(trio,variants,(*TYPES,'boshqa')):
                 items.append({'pid':d['pid'],'vid':v['vid'],'fingerprint':d['ai']['fingerprint'],'audience':group,'category':cat,'size':size,'color':color})
             results.append(items)
         groups.append(results)
-    return [v for pair in itertools.zip_longest(*groups) for v in pair if v is not None][:4]
+    return [v for pair in itertools.zip_longest(*groups) for v in pair if v is not None][:3]
 
 def prices(items,config,fx):
     """True 5% off combined standalone selling prices, but never at or below cost."""
@@ -53,7 +63,7 @@ def prices(items,config,fx):
     return singles,total,discount
 
 def resolve(shop,items,client,config,fx):
-    if len(items)!=3 or [x['category'] for x in items]!=list(TYPES) or len({x['pid'] for x in items})!=3:
+    if len(items) not in (3,4) or [x['category'] for x in items]!=list((*TYPES,'boshqa')[:len(items)]) or len({x['pid'] for x in items})!=len(items):
         raise cj.CJError('To‘plam tarkibi yaroqsiz.')
     current=[]
     for item in items:
@@ -81,9 +91,9 @@ def quote(shop,ident,client):
         if not photos or not photos[-1].get('file_id'): raise cj.CJError('Rasm saqlanmadi.')
         item['photo']=photos[-1]['file_id']
     t=ap.token(shop,{'kind':'lookquote','items':items,'tariff':config,'fx':fx,'total':total,'price':discount})
-    return shop.send(shop.admin,'✨ To‘liq obraz · 3 aniq variant\n'+ '\n'.join(x['title']+' — '+shop.money(x['price']) for x in items)+
-        '\n\nDonalab: '+shop.money(total)+'\nKomplekt (−5%): '+shop.money(discount)+'\nO‘lchamlar va narxlarni tekshiring. Tasdiqlasangiz to‘plam hamda 3 alohida mahsulot sayt va kanalga chiqadi. Hech qanday xarid/to‘lov bajarilmaydi.',
-        reply_markup=shop.keys((shop.button('✅ To‘plam va 3 donani e’lon qilish',f'cjlookok:{t}'),),(shop.button('‹ Tavsiyalar','manage:14'),)))
+    return shop.send(shop.admin,'✨ To‘liq obraz · '+str(len(items))+' aniq variant\n'+ '\n'.join(x['title']+' — '+shop.money(x['price']) for x in items)+
+        '\n\nDonalab: '+shop.money(total)+'\nKomplekt (−5%): '+shop.money(discount)+'\nO‘lchamlar va narxlarni tekshiring. Tasdiqlasangiz to‘plam hamda tarkibidagi alohida mahsulot sayt va kanalga chiqadi. Hech qanday xarid/to‘lov bajarilmaydi.',
+        reply_markup=shop.keys((shop.button('✅ To‘plam va qismlarini e’lon qilish',f'cjlookok:{t}'),),(shop.button('‹ Tavsiyalar','manage:14'),)))
 
 def insert(shop,source,title,price,sizes,colors,photo,cat):
     vals=(title,price,json.dumps([sizes],ensure_ascii=False),json.dumps([colors],ensure_ascii=False),photo,cat,'queued')
@@ -118,7 +128,7 @@ def approve(shop,ident,source,client):
         title=season+' · '+('Erkaklar' if q['items'][0]['audience']=='men' else 'Ayollar')+' to‘liq obrazi'
         sizes=' / '.join(x['size'] for x in q['items'])
         colors=' / '.join(x['color'] for x in q['items'])
-        pid=insert(shop,source*10+4,title,discount,sizes,colors,q['items'][0]['photo'],'look')
+        pid=insert(shop,source*10+len(ids)+1,title,discount,sizes,colors,q['items'][0]['photo'],'look')
         description='Tarkib (aniq variantlar):\n'+'\n'.join(x['title']+' — '+shop.money(x['price']) for x in q['items'])
         for member in ids: put(shop,'cj:bundle-member:'+str(member),pid)
         put(shop,'description:'+str(pid),description)
@@ -126,4 +136,5 @@ def approve(shop,ident,source,client):
         put(shop,'sale:'+str(pid),total)
         put(shop,'cj:bundle:'+str(pid),json.dumps({'single_total':total,'component_ids':ids,'items':q['items'],'price':discount,'discount':5},ensure_ascii=False))
         shop.db.execute('DELETE FROM settings WHERE key=?',('cj:approval:'+str(ident),))
-    return shop.send(shop.admin,'✅ To‘plam #'+str(pid)+' va 3 ta alohida mahsulot saqlandi. Kanal navbati: /posts')
+    return shop.send(shop.admin,'✅ To‘plam #'+str(pid)+' va tarkibidagi alohida mahsulot saqlandi. Kanal navbati: /posts')
+

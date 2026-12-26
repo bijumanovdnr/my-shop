@@ -59,6 +59,22 @@ class ApprovalTests(unittest.TestCase):
         self.app.publish_one()
         self.assertEqual(len(self.channel_posts()),1)
         self.assertIn('Minimalistik bichim.',self.channel_posts()[0][1]['caption'])
+    def test_coat_all(self):
+        import fulfillment
+        self.raw['variants']=[dict(self.raw['variants'][0],vid='V'+str(i),option=o) for i,o in enumerate(['Black-M','Black-L','Camel-M','Camel-L'],1)]
+        d=json.loads(self.app.setting('cj:draft:P1'))
+        d['variants']=self.raw['variants']
+        d['ai']['fingerprint']=cj_ai.fingerprint(d)
+        cj_import.save_draft(self.app,d)
+        with patch('cj_import.usd_rate',return_value='12500'):
+            self.click(1,self.select_variant())
+            self.click(1,self.button())
+        self.assertEqual(self.count(),1)
+        pid=self.db.execute('SELECT id FROM products').fetchone()[0]
+        self.assertEqual(fulfillment.source(self.app,pid,'L','Tuya rang')[0]['vid'],'V4')
+        self.app.publish_one()
+        self.assertIn('M, L',self.channel_posts()[0][1]['caption'])
+
     def test_warehouse_and_price_change(self):
         v=self.select_variant()
         self.app.set_setting('cj:warehouse','off')
@@ -122,3 +138,4 @@ class ApprovalTests(unittest.TestCase):
         self.click(1,self.button())
         self.assertIn('faqat katalog matnini',self.api.actions[-1][1]['caption'])
         self.assertEqual(self.count(),0)
+

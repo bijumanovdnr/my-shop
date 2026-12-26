@@ -16,10 +16,11 @@ class BundleTests(unittest.TestCase):
     count=ap_tests.ApprovalTests.count
     channel_posts=ap_tests.ApprovalTests.channel_posts
 
-    def seed(self):
+    def seed(self,extra=False):
         raw=[self.raw,
              {'pid':'P2','title':'Men winter trousers','variants':[{'vid':'V2','option':'Black-M','usd':'10','grams':'500','photo':'https://cf.cjdropshipping.com/two.jpg'}]},
              {'pid':'P3','title':'Men classic boots','variants':[{'vid':'V3','option':'Brown-42','usd':'10','grams':'500','photo':'https://cf.cjdropshipping.com/three.jpg'}]}]
+        if extra: raw.append({'pid':'P4','title':'Men wrist watch','variants':[dict(self.raw['variants'][0],vid='V4',option='Silver')]})
         for r in raw:
             d={**copy.deepcopy(r),'season':'winter','audience':'men'}
             d['ai']={'score':94,'title':r['title'],'description':'Klassik.','reason':'Mavsumga mos.','visual':True,'fingerprint':cj_ai.fingerprint(d)}
@@ -27,6 +28,18 @@ class BundleTests(unittest.TestCase):
         self.app.set_setting('cj:batch',json.dumps({'season':'winter','products':{r['pid']:1 for r in raw}}))
         self.app._cj.detail.side_effect=lambda pid:copy.deepcopy(next(x for x in raw if x['pid']==pid))
         return raw
+
+    def test_four_piece(self):
+        import fulfillment
+        self.seed(True)
+        self.msg(1,'/cjreview')
+        with patch('cj_import.usd_rate',return_value='12500'):
+            self.click(1,self.button())
+            self.click(1,self.button())
+        self.assertEqual(self.count(),5)
+        row=self.db.execute("SELECT * FROM products WHERE category='look'").fetchone()
+        items=fulfillment.source(self.app,row['id'],json.loads(row['sizes'])[0],json.loads(row['colors'])[0])
+        self.assertEqual([i['vid'] for i in items],['V1','V2','V3','V4'])
 
     def test_margin_owner_only_and_new_prices(self):
         self.msg(2,'/cjmargin 99')
@@ -79,3 +92,4 @@ class BundleTests(unittest.TestCase):
             self.click(1,approve)
             self.assertIn('ustama yoki kurs o‘zgardi',self.api.actions[-1][1]['text'])
         self.assertEqual(self.count(),0)
+

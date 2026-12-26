@@ -61,6 +61,14 @@ def observe(raw,entry,previous):
         out["status"]=status
         return out
     variants=raw["variants"]
+    choices=entry.get("meta",{}).get("choices",[])
+    if choices:
+        for x in choices:
+            old=x["variant"]
+            live=variants.get(old["vid"])
+            if not live or live.get("option")!=old["option"]: return dict(out,status="variant_missing")
+            if live.get("cn_zero"): return dict(out,status="out_of_stock")
+            if not live.get("grams") or not live.get("usd"): return dict(out,status="incomplete")
     v=variants.get(entry["vid"])
     if v is None:
         out["status"]="variant_missing"
@@ -69,6 +77,8 @@ def observe(raw,entry,previous):
     price,grams,option=v.get("usd"),v.get("grams"),v.get("option")
     if not price or not grams or not option:
         if out["status"]=="found": out["status"]="incomplete"
+    if choices:
+        price,grams=(max((variants[x["variant"]["vid"]][k] for x in choices),key=cj.number) for k in ("usd","grams"))
     if price: out["usd"]=price
     if grams: out["grams"]=grams
     if option: out["option"]=option
@@ -211,7 +221,7 @@ def can_resume(shop,ident):
     bundle=obj(shop,f"cj:bundle:{ident}")
     if bundle:
         ids=bundle.get("component_ids",[])
-        if len(ids)!=3: return False
+        if len(ids) not in (3,4): return False
         for pid in ids:
             p=shop.db.execute("SELECT active,paused FROM products WHERE id=?",(pid,)).fetchone()
             if not p or not p["active"] or p["paused"] or not can_resume(shop,pid): return False
@@ -238,3 +248,4 @@ def resume(shop,ident):
             shop.db.execute("SELECT id FROM products WHERE id=? FOR UPDATE",(ident,)).fetchone()
         if not can_resume(shop,ident): return False
         return bool(shop.db.execute("UPDATE products SET paused=0 WHERE id=? AND active=1 AND paused=1",(ident,)).rowcount)
+

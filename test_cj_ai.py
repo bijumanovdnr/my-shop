@@ -233,7 +233,7 @@ class StyleTests(unittest.TestCase):
             for audience in ('men','women','both'):
                 self.shop.set_setting('cj:audience',audience)
                 seen=set()
-                for turn in range(12):
+                for turn in range(2*max(map(len,pools))):
                     self.shop.set_setting('cj:mix:'+season+':'+audience,turn)
                     queries=cj_ai.search_terms(self.shop,season,0)
                     self.assertEqual(len(queries),4)

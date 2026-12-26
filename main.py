@@ -295,6 +295,16 @@ class Shop:
             # The product description identifies exact individual sizes and colours.
 
         if channel:
+            if bundle or self.setting("cj:product:"+str(p["id"])):
+                lines=["✨ "+p["title"],"💰 "+self.money(p["price"])]
+                if bundle:
+                    lines.extend(x["title"] for x in info["items"])
+                    lines.append("To‘plam chegirmasi: 5%")
+                else:
+                    if description and len(description)<=80: lines.append(description)
+                    lines.extend(["📏 "+", ".join(json.loads(p["sizes"])),"🎨 "+", ".join(json.loads(p["colors"]))])
+                lines.append("Oldindan buyurtma · Mavjudlik tasdiqlanguncha to‘lamang.")
+                text="\n".join(lines)
             args={"reply_markup":self.channel_buttons(p["id"])}
         else:
             args={"reply_markup":self.keys((self.button("🛍 Buyurtma berish", f"buy:{p['id']}"),))}

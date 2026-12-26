@@ -30,7 +30,7 @@ POOLS = {
 }
 EXTRAS={
     'winter': (('lined chelsea boots','winter sneakers','insulated boots','fleece lined shoes'),
-               ('knit beanie','wool scarf','winter gloves','thermal socks')),
+               ('knit beanie','wool scarf','winter gloves','leather belt')),
     'spring': (('penny loafers','white low top sneakers','derby shoes','leather sneakers'),
                ('baseball cap','leather belt','crossbody bag','sunglasses')),
     'summer': (('mesh sneakers','summer slides','summer sandals','canvas sneakers','lightweight loafers','flip flops'),
@@ -38,6 +38,8 @@ EXTRAS={
     'autumn': (('leather sneakers','derby shoes','chelsea boots','suede loafers'),
                ('leather belt','light scarf','crossbody bag','baseball cap')),
 }
+for key,(footwear,acc) in EXTRAS.items():
+    EXTRAS[key]=(footwear,tuple(dict.fromkeys((acc[0],'minimalist wrist watch','sunglasses','stainless steel chain necklace',acc[1],'chain bracelet','crossbody bag',*acc[2:]))))
 SEASONS={s:(label,','.join('men '+t for t in terms.split(',')[:2]+[x[0] for x in EXTRAS[s]]),
             rule+' Also accept seasonal footwear and accessories such as '+', '.join(sum(EXTRAS[s],()))+
             '. Prefer clean shoes wearable with both tailored and casual outfits. Judge accessories by their seasonal use.')
@@ -55,7 +57,7 @@ AUDIENCES={'men':'Erkaklar','women':'Ayollar','both':'Erkaklar va ayollar'}
 def conflict(data):
     title=data.get('title','').casefold().replace('-',' ')
     season_name=data.get('season','winter')
-    if re.search(r'\b(chukka|desert boots?|oxford dress shoes?|pointed toe dress shoes?)\b',title): return True
+    if re.search(r'\b(socks?|chukka|desert boots?|oxford dress shoes?|pointed toe dress shoes?)\b',title): return True
     if re.search(r'\b(retro|vintage)\b',title) and re.search(r'\b(boots?|dress shoes?)\b',title) and 'chelsea' not in title: return True
     hot=r'\b(beachwear|swimwear|sandals?|slides?|flip flops?|shorts?|tank tops?|summer only)\b'
     cold=r'\b(puffer|winter|thermal|fleece|padded|insulated|down jacket|wool coat|boots?|thick knit)\b'

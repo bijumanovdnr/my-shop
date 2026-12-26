@@ -71,6 +71,7 @@ def latest_calc(shop,ident):
     watch=json.loads(shop.setting('cj:watch:'+str(ident),'{}')).get('current',{})
     v={**m['supplier']}
     for k in ('usd','grams'):
+        for x in m.get('choices',[]): v[k]=str(max(cj.number(v[k]),cj.number(x['variant'][k])))
         if watch.get(k): v[k]=str(max(cj.number(v[k]),cj.number(watch[k])))
     config=json.loads(shop.setting('cj:tariff','{}')) or m
     if not all(k in config for k in ('domestic','cargo','margin')): raise cj.CJError('CJ tarifini tekshiring.')
@@ -84,10 +85,11 @@ def minimum_for_product(shop,ident):
     bundle=json.loads(shop.setting('cj:bundle:'+str(ident),'{}'))
     if bundle:
         ids=bundle.get('component_ids',[])
-        if len(ids)!=3: raise cj.CJError('Komplekt tarkibi noaniq.')
+        if len(ids) not in (3,4): raise cj.CJError('Komplekt tarkibi noaniq.')
         components=[latest_calc(shop,i) for i in ids]
         if not all(components): raise cj.CJError('Komplekt tannarxi noaniq.')
         high=sum(c['high'] for c in components)
         return high+max((high*10+99)//100,30000)
     calc=latest_calc(shop,ident)
     return calc['minimum'] if calc else 0
+

@@ -20,10 +20,14 @@ def obj(shop, key):
         return {}
 
 
-def supplier_item(shop, local_id):
+def supplier_item(shop, local_id,size=None,color=None):
     m=obj(shop, f"cj:product:{local_id}")
     pid,vid=m.get("pid"),m.get("vid")
     v=m.get("supplier")
+    if m.get("choices"):
+        v=next((x["variant"] for x in m["choices"] if (x["size"],x["color"])==(size,color)),None)
+        if not v: return None
+        vid=v["vid"]
     if not isinstance(pid,str) or not isinstance(vid,str) or not cj.PID.fullmatch(pid) or not cj.PID.fullmatch(vid):
         return None
     if not isinstance(v,dict) or v.get("vid")!=vid or not v.get("option"):
@@ -43,11 +47,11 @@ def source(shop, product_id, size, color):
     bundle=obj(shop, f"cj:bundle:{product_id}")
     if bundle:
         ids=bundle.get("component_ids",[])
-        if not isinstance(ids,list) or len(ids)!=3 or any(type(n) is not int or n<1 for n in ids):
+        if not isinstance(ids,list) or len(ids) not in (3,4) or any(type(n) is not int or n<1 for n in ids):
             return []
         items=[supplier_item(shop,n) for n in ids]
         return items if all(items) else []
-    m=supplier_item(shop,product_id)
+    m=supplier_item(shop,product_id,size,color)
     return [m] if m else []
 
 
