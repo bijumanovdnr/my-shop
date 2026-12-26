@@ -126,6 +126,7 @@ def list_reviews(shop,page=0):
     buttons.append((shop.button('📋 Birgalikda tasdiqlash','manage:17'),))
     buttons.append((shop.button('‹ AI va import','manage:26'),))
     summary=f"15–35 yosh · Zamonaviy klassika, Old Money, oversize va streetwear\nTopilgan: {found} · AI baholagan: {scored}\nTavsiya: {len(rows)} · Komplekt: {len(looks)}\nAI navbatida: {pending} · Variant/rad etilgan: {filtered}\nAI limiti: {cj_ai.budget_status(shop,now)}"
+    if report.get('searched') is not None: summary+=f"\nOxirgi CJ qidiruv ro‘yxati: {report['searched']} ta natija; aniq variantlar saralab tekshirildi."
     summary+='\n'+cj_ai.status_line(shop,now)
     if rows:
         summary+=f"\nSahifa {page+1}/{pages} · 50% kiyim va oyoq kiyim / 30% komplekt / 20% aksessuar maqsad. Mos variantlar yetarli bo‘lmasa, komplekt majburan tuzilmaydi.\n🧪 Birinchi 3 ta — sinov uchun ustuvor (xarid shart emas). Material dalili va taxminiy tannarx bo‘yicha saralangan. Sifat kafolatlanmagan."

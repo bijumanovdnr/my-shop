@@ -19,7 +19,7 @@ STYLE = ("Target ages 15–35 in Uzbekistan. Prioritize contemporary everyday si
 
 # Four queries per search, including mixed audiences. Rotate by actual search, not wall clock.
 POOLS = {
-    'winter': ('Qish', 'puffer vest,half zip sweater,winter wide leg pants,puffer jacket,fleece hoodie,wool coat,fleece pants,knit polo sweater,padded bomber jacket,winter tracksuit,wool trousers',
+    'winter': ('Qish', 'knit polo sweater,half zip sweater,winter wide leg pants,puffer vest,oversized knit sweater,puffer jacket,fleece hoodie,wool coat,fleece pants,padded bomber jacket,winter tracksuit,wool trousers',
                'Winter: insulated puffers and stand collar vests, lined shells or bombers, thick knit polos, half zips, fleece sets, warm relaxed trousers, lined Chelsea boots. Require cold-weather construction or a substantial layering piece.'),
     'spring': ('Bahor', 'light bomber jacket,cotton shirt,pleated trousers,light cardigan,trench coat,overshirt,cotton chinos',
                'Spring: light transitional layers, cotton shirts, fine knits, light jackets, chinos and loafers. No heavy insulation or beachwear.'),

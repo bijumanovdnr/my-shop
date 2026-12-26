@@ -17,6 +17,7 @@ CATEGORIES = {"ustki", "pastki", "oyoq", "look", "boshqa"}
 MAX_SEARCH_RUNS = 4  # rolling 24h, no more than the normal 6-hour schedule
 MIN_SEARCH_INTERVAL = 1800
 MAX_DETAILS = 12
+MAX_LIST_RESULTS = 20  # larger page, same single search request
 MAX_CJ_BACKGROUND = 36  # reserve 28 calls for owner link pricing and confirmation
 MAX_CJ_CALLS = 64  # rolling 24h, including manual reads and auth; never create paid resources
 DRAFT_RETENTION = 7 * 86400
@@ -217,11 +218,16 @@ class Client:
 
     def search(self, query, page=1):
         if not isinstance(page,int) or not 1<=page<=4: raise CJError("Qidiruv sahifasi noto‘g‘ri.")
-        response = self.request("product/listV2", {"keyWord":query,"page":page,"size":5,"countryCode":"CN"})
+        size=MAX_LIST_RESULTS if self.background else 5
+        # Country filters can hide factory-only China stock that is visible on CJ's website.
+        # Search broadly in the background; detail() and CN freight still validate every exact SKU.
+        params={"keyWord":query,"page":page,"size":size}
+        if not self.background: params["countryCode"]="CN"
+        response = self.request("product/listV2", params)
         if not isinstance(response,dict) or not isinstance(response.get("content"),list):
             raise CJError("CJ katalog javobi tushunarsiz.")
         return [p for group in response["content"] if isinstance(group,dict)
-                for p in group.get("productList",[]) if isinstance(p,dict) and PID.fullmatch(str(p.get("id","")))][:5]
+                for p in group.get("productList",[]) if isinstance(p,dict) and PID.fullmatch(str(p.get("id","")))][:size]
 
     def domestic_freight(self,vid):
         if not PID.fullmatch(vid): raise CJError("CJ variant ID noto‘g‘ri.")
@@ -371,6 +377,29 @@ def reserve_search(store,now):
     return True
 
 
+def rank_search_hits(items,term,selected,previous):
+    """Cheap local shortlist: relevant category/style, unseen products, and supplier price.
+    These list fields are only hints; exact variant cost/availability is checked by detail/freight.
+    """
+    import cj_approval
+    import cj_ai
+    def words(value):
+        return {w.rstrip('s') for w in re.findall(r'[a-z0-9]+',value.casefold()) if w not in ('men','women','mens','womens','for','the','a','and')}
+    query=words(term)
+    target=cj_approval.category(term)
+    def rank(p):
+        title=text(p.get('nameEn'),200)
+        cat=cj_approval.category(title)
+        raw=str(p.get('sellPrice','')).strip()
+        parts=re.fullmatch(r'(\d+(?:\.\d+)?)(?:\s*[-~–]\s*(\d+(?:\.\d+)?))?',raw)
+        try: price=max(number(x) for x in parts.groups() if x is not None) if parts else Decimal('100000000')
+        except CJError: price=Decimal('100000000')
+        return (bool(title and cj_ai.conflict({'title':title,'season':selected})),
+                bool(target and cat and target!=cat),
+                str(p.get('id','')) in previous,
+                -len(query & words(title)), price)
+    return sorted(items[:MAX_LIST_RESULTS],key=rank)
+
 def batch(store, client, now):
     if store.setting("cj:enabled","on") != "on":
         return
@@ -396,16 +425,16 @@ def batch(store, client, now):
         page=int(store.setting(page_key,"1"))
         if not 1<=page<=4: page=1
         # Stop on supplier request errors instead of spending more quota.
-        try: items=client.search(term.strip(),page=page)[:5]
+        try: items=client.search(term.strip(),page=page)[:MAX_LIST_RESULTS]
         except CJQuotaError: break
         # Empty pages cycle back to the first page next time; do not issue extra queries.
         store.set_setting(page_key, page+1 if items and page<4 else 1)
-        hits.append((group,items))
+        hits.append((group,rank_search_hits(items,term,selected,previous.get("products",{}))))
     if selected in cj_ai.POOLS:
         key="cj:mix:"+selected+":"+audience
         store.set_setting(key,int(store.setting(key,"0"))+1)
     fresh={}; attempted=set(monitored); exhausted=False
-    for index in range(5):
+    for index in range(MAX_LIST_RESULTS):
         for group,items in hits:
             if exhausted or index >= len(items) or len(attempted)>=MAX_DETAILS: continue
             pid=str(items[index]["id"])
@@ -454,7 +483,7 @@ def batch(store, client, now):
     # Prioritize valid, ready reviews; retain unreviewed drafts for later budget slots.
     ordered=sorted(drafts.values(),key=lambda d:(bool(d.get("ai",{}).get("score",0)>=70),d.get("updated",0)),reverse=True)[:MAX_RETAINED_DRAFTS]
     collected={d["pid"]:len(d["variants"]) for d in ordered}
-    store.set_setting("cj:batch",json.dumps({"season":selected,"audience":audience,"time":now,"fx":fx,"tariff":tariff,"products":collected,"reviewed":reviewed,"new_products":len(fresh),"monitored":len(monitored)}))
+    store.set_setting("cj:batch",json.dumps({"season":selected,"audience":audience,"time":now,"fx":fx,"tariff":tariff,"products":collected,"reviewed":reviewed,"new_products":len(fresh),"searched":sum(len(items) for _,items in hits),"monitored":len(monitored)}))
     store.set_setting("cj:next",now+6*3600)
     LOG.info("CJ batch OK products=%s variants=%s new=%s reviewed=%s monitored=%s exchange=%s priced=%s",
              len(collected),sum(collected.values()),len(fresh),reviewed,len(monitored),bool(fx),bool(tariff and fx))

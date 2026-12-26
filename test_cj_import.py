@@ -25,6 +25,20 @@ class CJTests(unittest.TestCase):
         self.assertEqual(self.shop.setting("cj:last"),"P1")
         self.assertEqual(self.db.execute("SELECT count(*) FROM products").fetchone()[0],0)
         self.assertEqual(self.api.actions,[])
+    def test_background_search_larger_page_and_rank(self):
+        import cj_import as cj
+        self.client.background=True
+        items=[{'id':f'P{i}','nameEn':'Men polo sweater','sellPrice':str(20-i)} for i in range(18)]
+        items.extend([{'id':'OTHER','nameEn':'Men summer shorts','sellPrice':'1'},{'id':'SEEN','nameEn':'Men polo sweater','sellPrice':'1'}])
+        with patch.object(self.client,'request',return_value={'content':[{'productList':items}]}) as request:
+            got=self.client.search('men polo sweater')
+            self.assertEqual(len(got),20)
+            request.assert_called_once_with('product/listV2',{'keyWord':'men polo sweater','page':1,'size':20})
+        ranked=cj.rank_search_hits(got,'men polo sweater','winter',{'SEEN':1})
+        self.assertEqual(ranked[0]['id'],'P17')
+        self.assertEqual(ranked[-1]['id'],'OTHER')
+        self.assertEqual(ranked[-2]['id'],'SEEN')
+
     def test_gallery_from_supplier(self):
         images=['https://cf.cjdropshipping.com/two.jpg','https://bad.example/photo.jpg']
         with patch.object(self.client,'request',return_value={**self.data,'productImageSet':__import__('json').dumps(images)}):
