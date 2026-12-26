@@ -1127,9 +1127,9 @@ def main():
         if inbox:
             telegram_webhook.register(api,public_url,inbox.secret)
             inbox.ready.set()
-        if shop.setting("ui:commands:version")!="2026-12-loyalty":
+        if shop.setting("ui:commands:version")!="2026-12-welcome-delay-v1":
             configure_bot(api, int(admin), trial=trial)
-            shop.set_setting("ui:commands:version","2026-12-loyalty")
+            shop.set_setting("ui:commands:version","2026-12-welcome-delay-v1")
         if url and os.environ.get("CJ_API_KEY"):
             threading.Thread(target=cj_import.startup_probe, args=(url,api,int(admin)), daemon=True).start()
         offset = int(shop.setting("offset", "0"))
