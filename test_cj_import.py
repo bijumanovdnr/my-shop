@@ -56,7 +56,7 @@ class CJTests(unittest.TestCase):
         self.shop.set_setting("cj:season","custom")
         self.shop.set_setting("cj:terms","hoodie")
         self.shop.set_setting("cj:tariff",'{"domestic":"2","cargo":"8","margin":"25"}')
-        with patch("cj_import.usd_rate",return_value="12500"), patch.object(self.client,"request",side_effect=[{"content":[{"productList":[{"id":"P1"},{"id":"P1"}]}]},self.data]) as request:
+        with patch("cj_ai.configured",return_value=False), patch("cj_import.usd_rate",return_value="12500"), patch.object(self.client,"request",side_effect=[{"content":[{"productList":[{"id":"P1"},{"id":"P1"}]}]},self.data]) as request:
             batch(self.shop,self.client,100000)
             batch(self.shop,self.client,100001)
             self.assertEqual(request.call_count,2)
