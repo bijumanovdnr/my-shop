@@ -19,16 +19,28 @@ STYLE = ("Target ages 15–35 in Uzbekistan. Prioritize contemporary everyday si
 
 # Four queries per search, including mixed audiences. Rotate by actual search, not wall clock.
 POOLS = {
-    'winter': ('Qish', 'puffer vest,half zip sweater,winter wide leg pants,puffer jacket,fleece hoodie,wool coat,lined chelsea boots,fleece pants,knit polo sweater,padded bomber jacket,winter tracksuit,wool trousers',
+    'winter': ('Qish', 'puffer vest,half zip sweater,winter wide leg pants,puffer jacket,fleece hoodie,wool coat,fleece pants,knit polo sweater,padded bomber jacket,winter tracksuit,wool trousers',
                'Winter: insulated puffers and stand collar vests, lined shells or bombers, thick knit polos, half zips, fleece sets, warm relaxed trousers, lined Chelsea boots. Require cold-weather construction or a substantial layering piece.'),
-    'spring': ('Bahor', 'light bomber jacket,cotton shirt,pleated trousers,light cardigan,trench coat,overshirt,loafers,cotton chinos',
+    'spring': ('Bahor', 'light bomber jacket,cotton shirt,pleated trousers,light cardigan,trench coat,overshirt,cotton chinos',
                'Spring: light transitional layers, cotton shirts, fine knits, light jackets, chinos and loafers. No heavy insulation or beachwear.'),
-    'summer': ('Yoz', 'linen shirt,cotton polo,lightweight trousers,oversized t shirt,linen pants,summer shorts,short sleeve shirt,summer sandals',
+    'summer': ('Yoz', 'linen shirt,cotton polo,lightweight trousers,oversized t shirt,linen pants,summer shorts,short sleeve shirt',
                'Summer: lightweight breathable pieces only, linen or light cotton shirts, short sleeve polos and tees, airy trousers, shorts and light footwear. No heavy knits, fleece, lined clothing or boots.'),
-    'autumn': ('Kuz', 'suede jacket,quarter zip sweater,straight jeans,trench coat,corduroy shirt,knit cardigan,chelsea boots,pleated trousers',
+    'autumn': ('Kuz', 'suede jacket,quarter zip sweater,straight jeans,trench coat,corduroy shirt,knit cardigan,pleated trousers',
                'Autumn: midweight layers, suede-look jackets, trench coats, corduroy overshirts, knitwear, straight denim and Chelsea boots. Avoid beachwear or expedition parkas.'),
 }
-SEASONS={s:(label,','.join('men '+t for t in terms.split(',')[:4]),rule)
+EXTRAS={
+    'winter': (('lined chelsea boots','winter sneakers','insulated boots','fleece lined shoes'),
+               ('knit beanie','wool scarf','winter gloves','thermal socks')),
+    'spring': (('penny loafers','white low top sneakers','derby shoes','leather sneakers'),
+               ('baseball cap','leather belt','crossbody bag','sunglasses')),
+    'summer': (('mesh sneakers','summer slides','summer sandals','canvas sneakers','lightweight loafers','flip flops'),
+               ('summer cap','bucket hat','sunglasses','light crossbody bag')),
+    'autumn': (('leather sneakers','derby shoes','chelsea boots','suede loafers'),
+               ('leather belt','light scarf','crossbody bag','baseball cap')),
+}
+SEASONS={s:(label,','.join('men '+t for t in terms.split(',')[:2]+[x[0] for x in EXTRAS[s]]),
+            rule+' Also accept seasonal footwear and accessories such as '+', '.join(sum(EXTRAS[s],()))+
+            '. Prefer clean shoes wearable with both tailored and casual outfits. Judge accessories by their seasonal use.')
          for s,(label,terms,rule) in POOLS.items()}
 SEASONS['custom']=('Qo‘lda','','Use the requested custom search.')
 ALIASES = {'qish':'winter','bahor':'spring','baxor':'spring','yoz':'summer','kuz':'autumn','fall':'autumn'}
@@ -45,7 +57,7 @@ def conflict(data):
     season_name=data.get('season','winter')
     if re.search(r'\b(chukka|desert boots?|oxford dress shoes?|pointed toe dress shoes?)\b',title): return True
     if re.search(r'\b(retro|vintage)\b',title) and re.search(r'\b(boots?|dress shoes?)\b',title) and 'chelsea' not in title: return True
-    hot=r'\b(beachwear|swimwear|sandals?|flip flops?|shorts?|tank tops?|summer only)\b'
+    hot=r'\b(beachwear|swimwear|sandals?|slides?|flip flops?|shorts?|tank tops?|summer only)\b'
     cold=r'\b(puffer|winter|thermal|fleece|padded|insulated|down jacket|wool coat|boots?|thick knit)\b'
     if season_name=='summer': return bool(re.search(cold,title))
     if season_name=='winter': return bool(re.search(hot,title) or ('summer' in title and not re.search(cold,title)))
@@ -83,11 +95,18 @@ def search_terms(store,selected,now):
     if selected=='custom':
         return [(t.strip(),a) for t in store.setting('cj:terms','hoodie').split(',')[:4]]
     terms=POOLS[selected][1].split(',')
-    offset=int(store.setting('cj:rotation:'+selected+':'+a,'0'))
-    groups=['men','women','men','women'] if a=='both' else [a]*4
-    # Keep one query paging continuously while varying the other three.
-    indices=[(offset+i)%len(terms) for i in range(4)] if a=='both' else [0]+[1+(offset+i)%(len(terms)-1) for i in range(3)]
-    return [(g+' '+terms[i],g) for i,g in zip(indices,groups)]
+    turn=int(store.setting('cj:mix:'+selected+':'+a,'0'))
+    mixed=a=='both'
+    cycle=turn//2 if mixed else turn
+    groups=['men','women','men','women'] if mixed else [a]*4
+    shoes,accessories=EXTRAS[selected]
+    anchor=cycle//4
+    clothes=[terms[anchor%len(terms)],terms[(anchor+1+cycle%4)%len(terms)]]
+    extras=[pool[cycle%len(pool)] for pool in (shoes,accessories)]
+    if mixed and turn%2:
+        clothes.reverse()
+        extras.reverse()
+    return [(g+' '+term,g) for g,term in zip(groups,clothes+extras)]
 
 def matches(data,store):
     return audience(store)=='both' or data.get('audience','men')==audience(store)

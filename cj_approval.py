@@ -12,10 +12,10 @@ TTL=1800
 
 def category(name):
     n=name.casefold()
-    if re.search(r'\b(boots?|shoes?|loafers?|sneakers?|sandals?)\b',n): return 'oyoq'
+    if re.search(r'\b(boots?|shoes?|loafers?|sneakers?|sandals?|slides?|slippers?|flip[ -]flops?|moccasins?|derbies|trainers?)\b',n): return 'oyoq'
     if re.search(r'\b(trousers?|pants?|jeans?|shorts?|skirts?)\b',n): return 'pastki'
     if re.search(r'\b(dresses|dress|blouses?|blazers?|coats?|jackets?|sweaters?|hoodies?|shirts?|t-shirts?|polo|cardigans?|pullovers?|knitwear|vests?|trench|sweatshirts?)\b',n): return 'ustki'
-    if re.search(r'\b(bags?|belts?|scarves|scarf|hats?)\b',n): return 'boshqa'
+    if re.search(r'\b(bags?|belts?|scarves|scarf|hats?|caps?|beanies?|gloves?|socks?|sunglasses|crossbody bags?)\b',n): return 'boshqa'
     return None
 
 def options(variant, name):
@@ -33,7 +33,7 @@ def options(variant, name):
             size=re.sub(r'\s+',' ',size)
             color=re.sub(r'[-_\s]+',' ',color)
             if (re.fullmatch(r'(?:xxs|xs|s|m|l|xl|xxl|xxxl|[2-8]xl)',size) or
-                (cat in ('pastki','oyoq') and re.fullmatch(r'[2-5][0-9]',size) or cat=='boshqa' and size in ('one size','onesize','free size'))) and color in COLORS:
+                (cat in ('pastki','oyoq') and re.fullmatch(r'[2-5][0-9]',size) or cat=='oyoq' and re.fullmatch(r'eu ?[2-5][0-9](?:[.]5)?',size) or cat=='boshqa' and size in ('one size','onesize','free size','one-size','one size fits all','universal'))) and color in COLORS:
                 matches.add((cat,size.upper(),COLORS[color]))
     return next(iter(matches)) if len(matches)==1 else None
 

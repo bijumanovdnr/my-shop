@@ -218,10 +218,30 @@ class StyleTests(unittest.TestCase):
         for season in cj_ai.POOLS:
             first=cj_ai.search_terms(self.shop,season,0)
             self.assertEqual(len(first),4)
-            self.shop.set_setting('cj:rotation:'+season+':both','3')
+            self.shop.set_setting('cj:mix:'+season+':both','3')
             self.assertNotEqual(first,cj_ai.search_terms(self.shop,season,0))
         d=dict(title='Men skinny jeans',season='winter',audience='men')
         cj_ai.remember_rejection(self.shop,d)
         self.assertEqual(cj_ai.preference(self.shop,d),1)
         for change in [dict(season='spring'),dict(audience='women'),dict(title='straight jeans')]:
             self.assertEqual(cj_ai.preference(self.shop,{**d,**change}),0)
+
+
+    def test_every_season_has_shoes_and_accessories(self):
+        import cj_approval as ap
+        for season,pools in cj_ai.EXTRAS.items():
+            for audience in ('men','women','both'):
+                self.shop.set_setting('cj:audience',audience)
+                seen=set()
+                for turn in range(12):
+                    self.shop.set_setting('cj:mix:'+season+':'+audience,turn)
+                    queries=cj_ai.search_terms(self.shop,season,0)
+                    self.assertEqual(len(queries),4)
+                    self.assertEqual({ap.category(t) for t,g in queries[2:]},{'oyoq','boshqa'})
+                    seen.update(t for t,g in queries)
+                for gender in (('men','women') if audience=='both' else (audience,)):
+                    for t in sum(pools,()):
+                        self.assertIn(gender+' '+t,seen)
+        self.assertEqual(ap.options({'option':'black EU 42'},'Leather sneakers'),('oyoq','EU 42','Qora'))
+        self.assertEqual(ap.options({'option':'beige one size'},'Bucket hat'),('boshqa','ONE SIZE','Bej'))
+        self.assertIsNone(ap.options({'option':'black'},'Summer cap'))

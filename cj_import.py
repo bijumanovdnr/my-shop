@@ -305,10 +305,8 @@ def batch(store, client, now):
         store.set_setting(page_key, page+1 if items and page<4 else 1)
         hits.append((group,items))
     if selected in cj_ai.POOLS:
-        key="cj:rotation:"+selected+":"+audience
-        count=len(cj_ai.POOLS[selected][1].split(","))
-        size=count if audience=="both" else count-1
-        store.set_setting(key,(int(store.setting(key,"0"))+(5 if audience=="both" else 3))%size)
+        key="cj:mix:"+selected+":"+audience
+        store.set_setting(key,int(store.setting(key,"0"))+1)
     fresh={}; attempted=set(monitored)
     for index in range(5):
         for group,items in hits:
