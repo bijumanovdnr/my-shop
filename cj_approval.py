@@ -41,7 +41,7 @@ def reject_key(pid): return 'cj:rejected:'+pid
 
 def candidate(shop,pid):
     data=json.loads(shop.setting('cj:draft:'+pid,'{}'))
-    if not data or data.get('season')!=cj_ai.season(shop) or data.get('ai',{}).get('score',0)<70 or not cj_ai.matches(data,shop) or data.get('ai',{}).get('fingerprint')!=cj_ai.fingerprint(data) or shop.setting(reject_key(pid)):
+    if not data or cj_ai.conflict(data) or data.get('season')!=cj_ai.season(shop) or data.get('ai',{}).get('score',0)<70 or not cj_ai.matches(data,shop) or data.get('ai',{}).get('fingerprint')!=cj_ai.fingerprint(data) or shop.setting(reject_key(pid)):
         raise cj.CJError('Tavsiya eskirgan yoki rad etilgan. AI tavsiyalarini qayta oching.')
     return data
 
@@ -83,7 +83,7 @@ def list_reviews(shop,page=0):
             except cj.CJError: continue
             rows.append(d)
     config=json.loads(shop.setting('cj:tariff','{}'))
-    rows.sort(key=lambda d:safety.rank(d,config,report.get('fx')))
+    rows.sort(key=lambda d:(cj_ai.preference(shop,d),-(d['ai']['score']//10),safety.rank(d,config,report.get('fx'))))
     pages=max(1,(len(rows)+5)//6)
     page=max(0,min(page,pages-1))
     buttons=[]
@@ -103,7 +103,7 @@ def list_reviews(shop,page=0):
     buttons.append((shop.button('🔎 Yangi qidiruv','manage:44'),))
     buttons.append((shop.button('📋 Birgalikda tasdiqlash','manage:17'),))
     buttons.append((shop.button('‹ AI va import','manage:26'),))
-    summary=f"Topilgan: {found} · AI baholagan: {scored}\nTavsiya: {len(rows)} · Komplekt: {len(looks)}\nAI navbatida: {pending} · Variant/rad etilgan: {filtered}\nAI limiti: {cj_ai.budget_status(shop,now)}"
+    summary=f"15–35 yosh · Zamonaviy klassika, Old Money, oversize va streetwear\nTopilgan: {found} · AI baholagan: {scored}\nTavsiya: {len(rows)} · Komplekt: {len(looks)}\nAI navbatida: {pending} · Variant/rad etilgan: {filtered}\nAI limiti: {cj_ai.budget_status(shop,now)}"
     summary+='\n'+cj_ai.status_line(shop,now)
     if rows:
         summary+=f"\nSahifa {page+1}/{pages} · 40% komplekt / 60% alohida maqsad. Mos variantlar yetarli bo‘lmasa, komplekt majburan tuzilmaydi.\n🧪 Birinchi 3 ta — sinov uchun ustuvor (xarid shart emas). Material dalili va taxminiy tannarx bo‘yicha saralangan. Sifat kafolatlanmagan."
@@ -236,7 +236,8 @@ def callback(shop,action,ident,extras,source):
                     shop.send(shop.admin,'Variant e’lon qilinmadi: '+(str(exc) if isinstance(exc,cj.CJError) else 'ma’lumot xatosi'))
             return shop.send(shop.admin,'Guruh tekshirildi. Yuqoridagi natijalar va /posts orqali holatini ko‘ring.')
         if action=='cjreject':
-            item=get_token(shop,ident,'product'); candidate(shop,item['pid'])
+            item=get_token(shop,ident,'product'); rejected=candidate(shop,item['pid'])
+            cj_ai.remember_rejection(shop,rejected)
             shop.set_setting(reject_key(item['pid']),'yes')
             return shop.send(shop.admin,'Rad etildi. Mahsulot e’lon qilinmadi. /cjreview')
         if action=='cjcancel':

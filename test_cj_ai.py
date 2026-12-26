@@ -199,3 +199,29 @@ class AITests(unittest.TestCase):
         with self.assertRaises(cj_ai.AITransient) as exc:
             client.generate({})
         self.assertNotIn('secret',str(exc.exception))
+
+class StyleTests(unittest.TestCase):
+    setUp=AITests.setUp
+    tearDown=AITests.tearDown
+
+    def test_season_and_style(self):
+        for season,title in [('winter','summer shorts'),('summer','winter fleece hoodie'),('winter','Men retro leather boots'),('spring','ski suit'),('autumn','beachwear')]:
+            self.assertTrue(cj_ai.conflict(dict(title=title,season=season)))
+        for season,title in [('winter','Padded vest'),('summer','Linen shirt'),('winter','Lined Chelsea boots'),('winter','Retro bomber jacket')]:
+            self.assertFalse(cj_ai.conflict(dict(title=title,season=season)))
+        self.data.update(title='Vintage leather boots',season='winter')
+        cj_ai.review_draft(self.shop,self.data,100000,self.ai)
+        self.assertLess(self.data['ai']['score'],70)
+
+    def test_rotation_and_feedback(self):
+        self.shop.set_setting('cj:audience','both')
+        for season in cj_ai.POOLS:
+            first=cj_ai.search_terms(self.shop,season,0)
+            self.assertEqual(len(first),4)
+            self.shop.set_setting('cj:rotation:'+season+':both','3')
+            self.assertNotEqual(first,cj_ai.search_terms(self.shop,season,0))
+        d=dict(title='Men skinny jeans',season='winter',audience='men')
+        cj_ai.remember_rejection(self.shop,d)
+        self.assertEqual(cj_ai.preference(self.shop,d),1)
+        for change in [dict(season='spring'),dict(audience='women'),dict(title='straight jeans')]:
+            self.assertEqual(cj_ai.preference(self.shop,{**d,**change}),0)

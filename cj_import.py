@@ -304,12 +304,17 @@ def batch(store, client, now):
         # Empty pages cycle back to the first page next time; do not issue extra queries.
         store.set_setting(page_key, page+1 if items and page<4 else 1)
         hits.append((group,items))
+    if selected in cj_ai.POOLS:
+        key="cj:rotation:"+selected+":"+audience
+        count=len(cj_ai.POOLS[selected][1].split(","))
+        size=count if audience=="both" else count-1
+        store.set_setting(key,(int(store.setting(key,"0"))+(5 if audience=="both" else 3))%size)
     fresh={}; attempted=set(monitored)
     for index in range(5):
         for group,items in hits:
             if index >= len(items) or len(attempted)>=MAX_DETAILS: continue
             pid=str(items[index]["id"])
-            if pid in attempted: continue
+            if pid in attempted or store.setting("cj:rejected:"+pid): continue
             attempted.add(pid)
             try:
                 data=client.detail(pid)
