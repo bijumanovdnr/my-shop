@@ -320,7 +320,7 @@ def finance_begin(shop,oid):
         return shop.send(shop.admin,"To‘lov rejalari yopiq. Qonuniy to‘lov hisobingiz va refund imkoningiz tayyor bo‘lgach Moliya bo‘limidan yoqing.")
     if fulfillment.requires_quote(shop,row):
         if not fulfillment.quote_ok(shop,row):
-            return shop.send(shop.admin,"Avval CJ xarid oldi zaxirali jami xarajatni tasdiqlang.")
+            return shop.send(shop.admin,"Avval xarid oldi zaxirali jami xarajatni tasdiqlang.")
         return finance_preview(shop,row,fulfillment.obj(shop,f"fulfill:quote:{oid}")["cost"])
     shop.panel_step=("finprice",oid)
     return shop.send(shop.admin,"Barcha dona, kargo, to‘lov komissiyasi va zaxira bilan eng yuqori jami xarajatni so‘mda yozing.")
@@ -342,7 +342,7 @@ def finance_confirm(shop,oid):
         return shop.send(shop.admin,"Reja eskirgan. Qayta hisoblang.")
     if fulfillment.requires_quote(shop,row) and (not fulfillment.quote_ok(shop,row) or
         fulfillment.obj(shop,f"fulfill:quote:{oid}").get("cost")!=data["cost"]):
-        return shop.send(shop.admin,"CJ xarajat tekshiruvi eskirgan. Qayta tekshiring.")
+        return shop.send(shop.admin,"Xarajat tekshiruvi eskirgan. Qayta tekshiring.")
     with shop.db:
         cur=shop.db.execute("INSERT INTO payment_plans(oid,cost,total,advance,discount,created) VALUES(?,?,?,?,?,?) ON CONFLICT(oid) DO NOTHING",
             (oid,data["cost"],data["total"],data["advance"],data["discount"],int(time.time())))
