@@ -60,6 +60,46 @@ class AIError(Exception):
 class AILimit(AIError):
     pass
 
+class AITransient(AIError):
+    pass
+
+RETRY_DELAYS = (900, 1800)
+
+def migrate_retry(store):
+    # Previous releases used a whole-day pause for this ambiguous failure.
+    # Only shorten that specific legacy pause; never reset request history.
+    if store.setting('cj:ai:kind') or store.setting('cj:ai:status') != 'Gemini javobi olinmadi':
+        return
+    pause=int(store.setting('cj:ai:pause','0'))
+    if pause:
+        store.set_setting('cj:ai:failures',1)
+        store.set_setting('cj:ai:pause',max(0,pause-86400+1800))
+        store.set_setting('cj:ai:kind','retry')
+
+def status_line(store,now):
+    if store.setting('cj:ai:enabled','on')!='on': return 'AI holati: o‘chirilgan.'
+    if store.setting('cj:enabled','on')!='on': return 'AI holati: import o‘chirilgan.'
+    status=store.setting('cj:ai:status','sinov kutilmoqda')
+    pause=int(store.setting('cj:ai:pause','0'))
+    if pause>now:
+        return f"AI holati: {status}. Qayta urinish {((pause-now)+59)//60} daqiqadan keyin (server faol bo‘lsa)."
+    if len(used_requests(store,now))>=DAILY_CAP:
+        return 'AI holati: mahalliy 24 soatlik limit tugagan.'
+    return 'AI holati: '+status
+
+def record_error(store,err,now):
+    fail=int(store.setting('cj:ai:failures','0'))+1
+    if isinstance(err,AILimit):
+        kind,delay='limit',86400
+    elif isinstance(err,AITransient) and fail<=len(RETRY_DELAYS):
+        kind,delay='retry',RETRY_DELAYS[fail-1]
+    else:
+        kind,delay='hold',86400
+    store.set_setting('cj:ai:status',str(err))
+    store.set_setting('cj:ai:failures',fail if kind=='retry' else 0)
+    store.set_setting('cj:ai:kind',kind)
+    store.set_setting('cj:ai:pause',now+delay)
+
 def configured():
     return bool(os.environ.get('GEMINI_API_KEY', '').strip())
 
@@ -69,11 +109,11 @@ def fingerprint(data):
 
 def normalize(raw, visual):
     if not isinstance(raw, dict) or type(raw.get('score')) is not int or not 0 <= raw['score'] <= 100:
-        raise AIError('AI javobi yaroqsiz')
+        raise AITransient('AI javobi yaroqsiz')
     out = {'score': raw['score'], 'visual': visual}
     for k,limit in [('title',85),('description',400),('reason',180)]:
         if not isinstance(raw.get(k),str) or not raw[k].strip():
-            raise AIError('AI javobi yaroqsiz')
+            raise AITransient('AI javobi yaroqsiz')
         out[k]=text(raw[k],limit)
     return out
 
@@ -121,13 +161,23 @@ class Client:
         try:
             with self.opener.open(req,timeout=25) as reply:
                 response=json.loads(reply.read(100000))
-            result=''.join(p['text'] for p in response['candidates'][0]['content']['parts'] if 'text' in p and not p.get('thought'))
-            return json.loads(result)
         except urllib.error.HTTPError as exc:
             if exc.code in (402,429): raise AILimit('Gemini to‘lov yoki so‘rov limitiga yetildi') from None
-            raise AIError('Gemini so‘rovi rad etildi ('+str(exc.code)+')') from None
-        except (OSError, ValueError, KeyError, TypeError, IndexError):
-            raise AIError('Gemini javobi olinmadi') from None
+            if exc.code in (408,500,502,503,504):
+                raise AITransient(f'Gemini vaqtinchalik server xatosi (HTTP {exc.code})') from None
+            raise AIError(f'Gemini so‘rovi rad etildi (HTTP {exc.code})') from None
+        except OSError:
+            raise AITransient('Gemini tarmoq yoki kutish vaqti xatosi') from None
+        except (ValueError,TypeError):
+            raise AITransient('Gemini javobi JSON formatida emas') from None
+        try:
+            candidate=response['candidates'][0]
+            if candidate.get('finishReason')=='MAX_TOKENS':
+                raise AITransient('Gemini javobi token chegarasida uzildi')
+            result=''.join(p['text'] for p in candidate['content']['parts'] if 'text' in p and not p.get('thought'))
+            return json.loads(result)
+        except (ValueError,KeyError,TypeError,IndexError,AttributeError):
+            raise AITransient('Gemini javobi bo‘sh yoki yaroqsiz') from None
 
     def review_many(self, items):
         """Up to three independent reviews in one bounded request.
@@ -163,14 +213,14 @@ class Client:
         payload={'contents':[{'parts':parts}], 'generationConfig':{'temperature':0.2,'maxOutputTokens':1024,'responseMimeType':'application/json','responseSchema':schema}}
         results=self.generate(payload)
         if not isinstance(results,list) or len(results)!=len(items):
-            raise AIError('AI guruh javobi to‘liq emas')
+            raise AITransient('AI guruh javobi to‘liq emas')
         numbered={}
         for result in results:
             if not isinstance(result,dict) or type(result.get('item')) is not int:
-                raise AIError('AI mahsulot raqami yaroqsiz')
+                raise AITransient('AI mahsulot raqami yaroqsiz')
             n=result['item']
             if not 1<=n<=len(items) or n in numbered:
-                raise AIError('AI mahsulot raqami mos emas')
+                raise AITransient('AI mahsulot raqami mos emas')
             numbered[n]=normalize(result,visuals[n-1])
         return [numbered[i+1] for i in range(len(items))]
 
@@ -200,6 +250,7 @@ def review_drafts(store,items,now,client=None):
     """Cache unchanged evidence; batch pending candidates with one reservation per call."""
     if client is None and not configured(): return 0
     if store.setting('cj:ai:enabled','on') != 'on': return 0
+    migrate_retry(store)
     pending=[]; seen=set()
     for data in items:
         if data['pid'] in seen: continue
@@ -212,26 +263,32 @@ def review_drafts(store,items,now,client=None):
             data.pop('ai',None)
             pending.append((data,key))
     reviewed=0
-    for i in range(0,len(pending),MAX_PRODUCTS_PER_REQUEST):
-        group=pending[i:i+MAX_PRODUCTS_PER_REQUEST]
+    # After a transient failure, start with one smaller review to avoid repeating a failing group.
+    group_size=1 if store.setting('cj:ai:kind')=='retry' else MAX_PRODUCTS_PER_REQUEST
+    for i in range(0,len(pending),group_size):
+        group=pending[i:i+group_size]
         if not reserve_request(store,now): break
         try:
             model=client or Client()
             data=[d for d,_ in group]
             results=[model.review(data[0])] if len(data)==1 else model.review_many(data)
-            if len(results)!=len(group): raise AIError('AI guruh javobi to‘liq emas')
+            if len(results)!=len(group): raise AITransient('AI guruh javobi to‘liq emas')
             # Validate every result before assigning any, so a malformed response cannot cross-wire products.
             checked=[normalize(r,bool(r.get('visual')) if isinstance(r,dict) else False) for r in results]
             for (d,key),review in zip(group,checked):
                 d['ai']={**review,'fingerprint':key}
             reviewed+=len(group)
             store.set_setting('cj:ai:status','OK')
+            store.set_setting('cj:ai:failures',0)
+            store.set_setting('cj:ai:kind','ok')
+            store.set_setting('cj:ai:pause',0)
+            if group_size==1: break
         except AIError as err:
-            store.set_setting('cj:ai:status',str(err))
-            store.set_setting('cj:ai:pause',now+86400)
+            record_error(store,err,now)
             break
     return reviewed
 
 
 def review_draft(store,data,now,client=None):
     return bool(review_drafts(store,[data],now,client))
+
