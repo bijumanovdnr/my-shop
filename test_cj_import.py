@@ -25,6 +25,11 @@ class CJTests(unittest.TestCase):
         self.assertEqual(self.shop.setting("cj:last"),"P1")
         self.assertEqual(self.db.execute("SELECT count(*) FROM products").fetchone()[0],0)
         self.assertEqual(self.api.actions,[])
+    def test_gallery_from_supplier(self):
+        images=['https://cf.cjdropshipping.com/two.jpg','https://bad.example/photo.jpg']
+        with patch.object(self.client,'request',return_value={**self.data,'productImageSet':__import__('json').dumps(images)}):
+            self.assertEqual(self.client.detail('P1')['photos'],[self.data['bigImage'],images[0]])
+
     def test_real_cj_pack_weight_range(self):
         # Actual supplier format observed on a second coat: all variant prices
         # and weights were present but the shared packed weight was a range.

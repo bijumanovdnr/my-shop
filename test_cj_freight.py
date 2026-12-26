@@ -101,7 +101,7 @@ class FreightTests(unittest.TestCase):
 
     def test_background_reserves_quota(self):
         # A single shared ledger protects both calls, reserving remaining slots for admins.
-        for n,background,allowed in [(47,True,True),(48,True,False),(48,False,True),(63,False,True),(64,False,False)]:
+        for n,background,allowed in [(35,True,True),(36,True,False),(36,False,True),(63,False,True),(64,False,False)]:
             db=Mock()
             db.__enter__=Mock(return_value=db)
             db.__exit__=Mock(return_value=False)

@@ -141,3 +141,57 @@ class ApprovalTests(unittest.TestCase):
         self.assertIn('faqat katalog matnini',self.api.actions[-1][1]['caption'])
         self.assertEqual(self.count(),0)
 
+
+    def test_manual_link_all_variants_gallery_and_confirmation(self):
+        url='https://cjdropshipping.com/product/lapel-polo-sweater-mens-loose-sweater-p-P1.html?share=1'
+        self.raw['title']='Lapel Polo Sweater Mens Loose Sweater'
+        root='https://cf.cjdropshipping.com/'
+        self.raw['variants']=[dict(self.raw['variants'][0],vid=f'V{i}',option=f'{color}-{size}',photo=root+color+'.jpg') for i,(color,size) in enumerate(((c,z) for c in ('Beige','Black','Brown','Grey') for z in ('M','L','XL','2XL','3XL')),1)]
+        self.raw['photos']=[root+str(i)+'.jpg' for i in range(5)]
+        existing=self.app.setting('cj:draft:P1')
+        with patch('cj_import.usd_rate',return_value='12500'),patch('cj_ai.Client.generate',side_effect=AssertionError('no AI')):
+            self.msg(2,url)
+            self.app._cj.detail.assert_not_called()
+            self.msg(1,url)
+            self.app._cj.detail.assert_called_once_with('P1')
+            self.assertEqual(self.app._cj.domestic_freight.call_count,20)
+            self.assertEqual(self.count(),0)
+            self.assertEqual(self.app.setting('cj:draft:P1'),existing)
+            self.assertEqual(len([x for x in self.api.actions if x[0]=='sendPhoto']),9)
+            ok=self.button()
+            self.click(2,ok)
+            self.assertEqual(self.count(),0)
+            self.click(1,ok)
+            self.click(1,ok)
+        self.assertEqual(self.count(),1)
+        row=self.db.execute('SELECT * FROM products').fetchone()
+        self.assertEqual(row['title'],'Erkaklar uchun keng polo sviter')
+        self.assertEqual(len(json.loads(row['colors'])),4)
+        self.assertEqual(len(json.loads(row['sizes'])),5)
+        self.assertEqual(len(json.loads(self.app.setting('gallery:'+str(row['id'])))),8)
+        self.assertEqual(len(self.channel_posts()),0)
+        self.app.publish_one()
+        self.assertEqual(len(self.channel_posts()),1)
+
+    def test_manual_link_low_quota_and_changed_variants(self):
+        import time
+        url='https://www.cjdropshipping.com/product/coat-p-P1.html'
+        self.raw['variants']=[dict(self.raw['variants'][0],vid=f'V{i}',option=f'{c}-{z}') for i,(c,z) in enumerate(((c,z) for c in ('Black','Camel') for z in ('M','L','XL')),1)]
+        self.app.set_setting('cj:all:calls',json.dumps([int(time.time())]*59))
+        self.msg(1,url)
+        self.assertIn('6 ta aniq variant',self.api.actions[-1][1]['caption'])
+        self.app._cj.domestic_freight.assert_not_called()
+        variant=self.button()
+        with patch('cj_import.usd_rate',return_value='12500'):
+            self.click(1,variant)
+            ok=self.button()
+            self.raw['variants'][0]['usd']='22'
+            self.click(1,ok)
+        self.assertIn('o‘zgargan',self.api.actions[-1][1]['text'])
+        self.assertEqual(self.count(),0)
+
+    def test_manual_link_strict_host(self):
+        for url in ['http://cjdropshipping.com/product/coat-p-P1.html','https://cjdropshipping.com.evil.test/product/a-p-P1.html','https://a@cjdropshipping.com/product/coat-p-P1.html','https://cjdropshipping.com/product/coat-p-P1.html/extra','https://cjdropshipping.com:8080/product/coat-p-P1.html']:
+            self.assertIsNone(cj_import.link_pid(url))
+            self.msg(1,url)
+        self.app._cj.detail.assert_not_called()

@@ -17,7 +17,7 @@ CATEGORIES = {"ustki", "pastki", "oyoq", "look", "boshqa"}
 MAX_SEARCH_RUNS = 4  # rolling 24h, no more than the normal 6-hour schedule
 MIN_SEARCH_INTERVAL = 1800
 MAX_DETAILS = 12
-MAX_CJ_BACKGROUND = 48  # reserve 16 calls for admin pricing and confirmation
+MAX_CJ_BACKGROUND = 36  # reserve 28 calls for owner link pricing and confirmation
 MAX_CJ_CALLS = 64  # rolling 24h, including manual reads and auth; never create paid resources
 DRAFT_RETENTION = 7 * 86400
 MAX_RETAINED_DRAFTS = 72
@@ -79,6 +79,17 @@ def price_usz(cost, grams, domestic, cargo, exchange, margin):
 
 def text(value, limit=100):
     return " ".join(str(value or "").split())[:limit]
+
+def link_pid(url):
+    """Only official CJ product links; never fetch or follow user-supplied URLs."""
+    if not isinstance(url,str) or len(url)>2000 or any(c.isspace() for c in url): return None
+    try:
+        p=urllib.parse.urlsplit(url)
+        if p.scheme!="https" or p.hostname not in ("cjdropshipping.com","www.cjdropshipping.com") or p.username or p.password or p.port not in (None,443): return None
+        match=re.fullmatch(r"/product/[^/]+-p-([A-Za-z0-9-]{1,80})\.html/?",p.path)
+        return match.group(1) if match else None
+    except ValueError:
+        return None
 
 def valid_photo(url):
     try:
@@ -259,7 +270,13 @@ class Client:
             if original and set(original)<=blocked:
                 raise CJError("CJ Xitoyda sotish uchun mavjud variant qaytarmadi. Boshqa mahsulotni tanlang.")
             raise CJError("CJ aniq variant narxi yoki vaznini qaytarmadi. E’lon berilmadi; boshqa mahsulotni tanlang.")
-        return {"pid":pid,"title":title,"sku":text(data.get("productSku"),100),"variants":variants,"evidence":evidence(data)}
+        images=data.get("productImageSet") or []
+        if isinstance(images,str):
+            try: images=json.loads(images)
+            except ValueError: images=[images]
+        if not isinstance(images,list): images=[]
+        photos=list(dict.fromkeys(u for u in [data.get("bigImage"),*images,*[v["photo"] for v in variants]] if isinstance(u,str) and valid_photo(u)))[:40]
+        return {"pid":pid,"title":title,"sku":text(data.get("productSku"),100),"variants":variants,"evidence":evidence(data),"photos":photos}
 
     def inspect(self,pid):
         """Same product/query route as detail, preserve availability evidence."""

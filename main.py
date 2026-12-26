@@ -894,6 +894,12 @@ class Shop:
         old_button = body in MENU_ACTIONS
         body = MENU_ACTIONS.get(body, body)
         if old_button: self.clear_legacy_keyboard(uid)
+        if uid == self.admin and msg.get("text"):
+            cj_pid=cj_import.link_pid(body)
+            if cj_pid:
+                self.panel_step=None
+                import cj_approval
+                return cj_approval.start_manual(self,cj_pid)
         if uid == self.admin and self.panel_step:
             step, self.panel_step = self.panel_step, None
             if not body.startswith("/"):
