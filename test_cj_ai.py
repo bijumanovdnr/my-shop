@@ -167,7 +167,7 @@ class AITests(unittest.TestCase):
         now=100000
         d={**self.data,'season':'winter','audience':'men','updated':now-3600}
         cj_import.save_draft(self.shop,d)
-        self.shop.set_setting('cj:batch',json.dumps({'season':'winter','audience':'men','products':{'P1':1},'fx':'12500'}))
+        self.shop.set_setting('cj:batch',json.dumps({'season':'winter','audience':'both','products':{'P1':1},'fx':'12500'}))
         self.shop.set_setting('cj:next',now+21600)
         self.shop.set_setting('cj:ai:status','Gemini javobi olinmadi')
         self.shop.set_setting('cj:ai:pause',now-3600+86400)
