@@ -17,6 +17,7 @@ CATEGORIES = {"ustki", "pastki", "oyoq", "look", "boshqa"}
 MAX_SEARCH_RUNS = 4  # rolling 24h, no more than the normal 6-hour schedule
 MIN_SEARCH_INTERVAL = 1800
 MAX_DETAILS = 12
+MAX_CJ_BACKGROUND = 48  # reserve 16 calls for admin pricing and confirmation
 MAX_CJ_CALLS = 64  # rolling 24h, including manual reads and auth; never create paid resources
 DRAFT_RETENTION = 7 * 86400
 MAX_RETAINED_DRAFTS = 72
@@ -27,7 +28,7 @@ class CJError(Exception):
 class CJQuotaError(CJError):
     pass
 
-def reserve_cj_call(db_url,now=None):
+def reserve_cj_call(db_url,now=None,background=False):
     """One shared persistent limit across all automatic and owner-triggered CJ requests."""
     from storage import Postgres
     now=int(time.time()) if now is None else now
@@ -41,7 +42,7 @@ def reserve_cj_call(db_url,now=None):
             db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",("cj:all:calls",json.dumps(seed)))
             row=db.execute("SELECT value FROM settings WHERE key=? FOR UPDATE",("cj:all:calls",)).fetchone()
             used=[t for t in json.loads(row["value"]) if t>now-86400]
-            if len(used)>=MAX_CJ_CALLS: return False
+            if len(used)>=(MAX_CJ_BACKGROUND if background else MAX_CJ_CALLS): return False
             db.execute("UPDATE settings SET value=? WHERE key=?",(json.dumps(used+[now]),"cj:all:calls"))
             return True
     finally:
@@ -90,7 +91,8 @@ def valid_photo(url):
         return False
 
 class Client:
-    def __init__(self, key=None):
+    def __init__(self, key=None, background=False):
+        self.background = background
         self.key = key if key is not None else os.environ.get("CJ_API_KEY", "")
         self.token = None
         self.last = 0
@@ -104,7 +106,7 @@ class Client:
         db_url=os.environ.get("DONWEAR_DATABASE_URL")
         if db_url:
             try:
-                allowed=reserve_cj_call(db_url)
+                allowed=reserve_cj_call(db_url,background=self.background)
             except Exception:
                 raise CJQuotaError("CJ limitini tekshirib bo‘lmadi; xavfsizlik uchun so‘rov yuborilmadi.") from None
             if not allowed:
@@ -151,6 +153,11 @@ class Client:
             raise CJError("CJ katalog javobi tushunarsiz.")
         return [p for group in response["content"] if isinstance(group,dict)
                 for p in group.get("productList",[]) if isinstance(p,dict) and PID.fullmatch(str(p.get("id","")))][:5]
+
+    def domestic_freight(self,vid):
+        if not PID.fullmatch(vid): raise CJError("CJ variant ID noto‘g‘ri.")
+        from cj_freight import parse
+        return parse(self.request("logistic/freightCalculate",body={"startCountryCode":"CN","endCountryCode":"CN","products":[{"vid":vid,"quantity":1}]}))
 
     def detail(self,pid):
         if not PID.fullmatch(pid):
@@ -294,7 +301,7 @@ def batch(store, client, now):
     selected=cj_ai.season(store)
     audience=cj_ai.audience(store)
     terms=cj_ai.search_terms(store,selected,now)
-    tariff = json.loads(store.setting("cj:tariff","{}"))
+    tariff = {} if store.setting("cj:warehouse:address") else json.loads(store.setting("cj:tariff","{}"))
     previous=json.loads(store.setting("cj:batch","{}"))
     hits=[]
     for term,group in terms:
@@ -302,24 +309,27 @@ def batch(store, client, now):
         page=int(store.setting(page_key,"1"))
         if not 1<=page<=4: page=1
         # Stop on supplier request errors instead of spending more quota.
-        items=client.search(term.strip(),page=page)[:5]
+        try: items=client.search(term.strip(),page=page)[:5]
+        except CJQuotaError: break
         # Empty pages cycle back to the first page next time; do not issue extra queries.
         store.set_setting(page_key, page+1 if items and page<4 else 1)
         hits.append((group,items))
     if selected in cj_ai.POOLS:
         key="cj:mix:"+selected+":"+audience
         store.set_setting(key,int(store.setting(key,"0"))+1)
-    fresh={}; attempted=set(monitored)
+    fresh={}; attempted=set(monitored); exhausted=False
     for index in range(5):
         for group,items in hits:
-            if index >= len(items) or len(attempted)>=MAX_DETAILS: continue
+            if exhausted or index >= len(items) or len(attempted)>=MAX_DETAILS: continue
             pid=str(items[index]["id"])
             if pid in attempted or store.setting("cj:rejected:"+pid): continue
             attempted.add(pid)
             try:
                 data=client.detail(pid)
             except CJError as err:
-                if isinstance(err,CJQuotaError) or str(err).startswith(("CJ serveriga", "CJ so‘rovi rad", "CJ access token")):
+                if isinstance(err,CJQuotaError):
+                    exhausted=True; break
+                if str(err).startswith(("CJ serveriga", "CJ so‘rovi rad", "CJ access token")):
                     raise
                 continue
             data.update(season=selected,audience=group,updated=now,exchange=fx)
@@ -443,7 +453,7 @@ def startup_probe(db_url, api=None, admin=None):
             store=Store()
             previous=store.setting("cj:batch")
             try:
-                batch(store,Client(),int(time.time()))
+                batch(store,Client(background=True),int(time.time()))
             except Exception as exc:
                 LOG.warning("CJ search failed: %s",type(exc).__name__)
             current=store.setting("cj:batch")
@@ -492,7 +502,7 @@ def configure_cargo(shop, address):
 def cargo_label(shop):
     provider = shop.setting("cj:cargo:provider")
     rate = shop.setting("cj:cargo:rate")
-    return f"{provider} · ${rate}/kg (oddiy yuk)" if provider and rate else "Kargo tarifi belgilanmagan"
+    return f"{provider or 'Kargo'} · ${rate}/kg (oddiy yuk)" if rate else "Kargo tarifi belgilanmagan"
 
 
 def cargo_notice(shop):
@@ -518,7 +528,7 @@ def set_margin(shop,arg):
             config["margin"]=margin
             shop.db.execute("UPDATE settings SET value=? WHERE key='cj:tariff'",(json.dumps(config),))
         shop.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("cj:next","0"))
-    return shop.send(shop.admin,"✅ Ustama "+margin+"% saqlandi. "+("Yangi tasdiqlanadigan mahsulotlarda hisoblanadi." if config else "Kargo tarifi va Xitoy ichki xarajati ham tasdiqlanishi kerak.")+" Avvalgi e’lon narxlari o‘zgarmadi.")
+    return shop.send(shop.admin,"✅ Ustama "+margin+"% saqlandi. "+("Yangi tasdiqlanadigan mahsulotlarda hisoblanadi." if config else "Kargo tarifi va ombor tasdiqlanishi kerak; CJ ichki narxi avtomatik olinadi.")+" Avvalgi e’lon narxlari o‘zgarmadi.")
 
 def auto_settings(shop,arg,compact=False):
     import cj_ai
@@ -551,12 +561,18 @@ def auto_settings(shop,arg,compact=False):
         shop.set_setting("cj:season","custom")
         shop.set_setting("cj:terms",terms)
         shop.set_setting("cj:next",0)
+    elif arg.startswith("cargo "):
+        value=number(arg[6:].strip())
+        if not value: raise CJError("Kargo $/kg musbat bo‘lishi kerak.")
+        shop.set_setting("cj:cargo:rate",str(value))
     elif arg.startswith("price "):
         parts=arg.split()
         if len(parts)!=4: raise CJError("/cjauto price KARGO_USD_KG XITOY_USD USTAMA_FOIZ")
         _,cargo,domestic,margin=parts
         price_usz(1,500,domestic,cargo,12000,margin)
+        # Legacy command; CJ approval no longer uses its flat domestic value.
         shop.set_setting("cj:tariff",json.dumps(dict(cargo=cargo,domestic=domestic,margin=margin)))
+        shop.set_setting("cj:cargo:rate",cargo)
         shop.set_setting("cj:margin",margin)
         shop.set_setting("cj:next",0)
     if compact:
@@ -577,7 +593,7 @@ def auto_settings(shop,arg,compact=False):
         variants=data.get("variants",[])
         if variants:
             prices=[]
-            config=json.loads(shop.setting("cj:tariff","{}"))
+            config={} if shop.setting("cj:warehouse:address") else json.loads(shop.setting("cj:tariff","{}"))
             if config and report.get("fx"):
                 for v in variants:
                     try: prices.append(__import__("cj_safety").sale_price(v,config,report["fx"]))
@@ -591,8 +607,7 @@ def auto_settings(shop,arg,compact=False):
     if omitted: lines.append(f"{omitted} ta mahsulot AI tekshiruvi kutilmoqda yoki mavsumga mos emas; tavsiya qilinmadi.")
     lines.extend(["/cjauto on yoki /cjauto off","/cjauto qish · bahor · yoz · kuz — mavsum tanlash","/cjauto audience men | women | both — kimlar uchun","/cjauto ai on yoki /cjauto ai off","/cjauto search hoodie,t-shirt",
                   "/cjreview — rasmli tavsiya va tasdiqlash",
-                  "/cjauto price KARGO_USD_KG XITOY_USD USTAMA_FOIZ",
-                  "/cjauto warehouse ok — ombor tasdiqlanganidan keyin"] )
+                  "/cjauto cargo USD_KG — kargo tarifi; CJ ichki narxi avtomatik", "/cjauto warehouse ok — ombor tasdiqlanganidan keyin"] )
     return shop.send(shop.admin,"\n".join(lines)[:4000])
 
 def draft_message(data):
@@ -634,7 +649,7 @@ def admin_command(shop, cmd, arg, source):
                 raise CJError("ID, nom, toifa, o‘lcham va rangni tekshiring.")
             import cj_approval
             config=cj_approval.tariff(shop)
-            if any(number(a)!=number(b) for a,b in ((cargo,config['cargo']),(domestic,config['domestic']),(margin,config['margin']),(fx,usd_rate()))):
+            if any(number(a)!=number(b) for a,b in ((cargo,config['cargo']),(margin,config['margin']),(fx,usd_rate()))):
                 raise CJError("Tasdiqlangan tarif yoki joriy USD kursi mos emas. /cjreview")
             key="cj:published:"+vid
             if shop.setting(key): return shop.send(shop.admin,"Bu CJ varianti avval e’lon qilingan.")
@@ -644,7 +659,10 @@ def admin_command(shop, cmd, arg, source):
             exact=cj_approval.options(variant,data["title"])
             if exact != (category,size.upper(),color):
                 raise CJError("CJ variantining aniq rangi va o‘lchami mos emas.")
-            price=__import__("cj_safety").sale_price(variant,config,fx)
+            import cj_freight
+            freight=cj_freight.get(shop,client,variant,config)
+            if number(domestic)!=number(freight["usd"]): raise CJError("CJ ichki narxi o‘zgargan: $"+freight["usd"]+". /cjreview orqali avtomatik hisoblang.")
+            price=__import__("cj_safety").sale_price(variant,cj_freight.config_for(config,freight),fx)
             photo=None
             if variant["photo"]:
                 response=shop.api.call("sendPhoto",chat_id=shop.admin,photo=variant["photo"],caption="CJ rasmi · "+title)
@@ -664,7 +682,7 @@ def admin_command(shop, cmd, arg, source):
                         (product_id,title,price,json.dumps([size]),json.dumps([color]),photo,category,post,source))
                 ident=cur.fetchone()["id"]
                 shop.db.execute("INSERT INTO settings VALUES(?,?)",(key,str(ident)))
-                shop.db.execute("INSERT INTO settings VALUES(?,?)",("cj:product:"+str(ident),json.dumps({"pid":pid,"vid":vid,"supplier":variant,"name":data["title"],"sku":data.get("sku",""),"exchange":fx,"cargo":cargo,"domestic":domestic,"margin":margin})))
+                shop.db.execute("INSERT INTO settings VALUES(?,?)",("cj:product:"+str(ident),json.dumps({"pid":pid,"vid":vid,"supplier":variant,"name":data["title"],"sku":data.get("sku",""),"exchange":fx,"cargo":cargo,"domestic":freight["usd"],"margin":margin,"shipping":{vid:freight}})))
             return shop.send(shop.admin,f"Mahsulot #{ident} katalogga qo‘shildi: {shop.money(price)}. Kanal: "+("navbatda" if post=="queued" else "o‘chiq")+".")
     except CJError as exc:
         return shop.send(shop.admin,str(exc))

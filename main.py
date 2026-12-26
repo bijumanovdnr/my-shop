@@ -475,13 +475,9 @@ class Shop:
                 return cj_import.auto_settings(self,{32:"on",33:"off",34:"ai on",35:"ai off"}[num],compact=True)
             if num == 36:
                 self.panel_step=36
-                rate=self.setting("cj:cargo:rate")
-                sample=self.setting("cj:cargo:sample")
-                markup=self.setting("cj:margin")
-                prompt="Tasdiqlangan tariflarni 3 raqam bilan yozing: kargo $/kg, Xitoy ichki yetkazish $, ustama %. Masalan: 9.9 2 30. Bu faqat namuna."
-                if rate:
-                    prompt=(cj_import.cargo_label(self)+"\n"+cj_import.cargo_notice(self)+"\n\n"+sample+"\n\nEndi CJ’da tekshirgan ichki xarajat va ustamani 2 raqam bilan yozing (yoki barcha 3 raqamni kiriting)."+("\nSaqlangan ustama: "+markup+"%; faqat ichki xarajatni bitta raqam qilib ham yuborishingiz mumkin." if markup else ""))
-                return self.send(uid,prompt,reply_markup=self.keys((self.button("‹ Bekor qilish","manage:26"),)))
+                prompt=(cj_import.cargo_label(self)+"\n"+cj_import.cargo_notice(self)+
+                        "\n\nCJ Xitoy ichki yetkazish narxini har bir variant uchun o‘zi oladi. Qo‘lda umumiy ichki narx kiritilmaydi. \nFaqat DTD kargo $/kg ni o‘zgartirish kerak bo‘lsa yangi tarifni bitta raqam qilib yuboring (masalan, 9.49). Ustama alohida tugmada.")
+                return self.send(uid,prompt,reply_markup=self.keys((self.button("‹ Orqaga","manage:26"),)))
             if num == 37:
                 address=self.setting("cj:warehouse:address")
                 return self.send(uid,"🏠 Xitoy kargo ombori (faqat admin)\n"+(address or "Manzil kiritilmagan.")+"\nCJ buyurtma oynasida manzil qabul qilinishini va ichki jo‘natma mavjudligini tekshirgandan keyin tasdiqlang.",reply_markup=self.keys((self.button("✏️ Manzil kiritish","manage:46"),),(self.button("Haqiqatan tasdiqlandi","manage:38"),),(self.button("Tasdiqni bekor qilish","manage:42"),),(self.button("‹ Orqaga","manage:26"),)))
@@ -924,15 +920,10 @@ class Shop:
                         self.set_setting("cj:warehouse","off")
                     return self.send(uid,"Manzil saqlandi. CJ va kargo qabul qilishini tekshirgach tasdiqlang.",reply_markup=self.keys((self.button("🏠 Ombor sozlamasi","manage:37"),)))
                 if step==36:
-                    parts=body.split()
-                    rate=self.setting("cj:cargo:rate")
-                    markup=self.setting("cj:margin")
-                    if rate and len(parts)==2: body=rate+" "+body
-                    elif rate and markup and len(parts)==1: body=rate+" "+body+" "+markup
-                    try: return cj_import.auto_settings(self,"price "+body,compact=True)
+                    try: return cj_import.auto_settings(self,"cargo "+body,compact=True)
                     except cj_import.CJError as exc:
                         self.panel_step=36
-                        return self.send(uid,"Tarifni uchta raqam bilan qayta kiriting. "+str(exc))
+                        return self.send(uid,"DTD kargo $/kg uchun bitta raqam kiriting. "+str(exc))
                 cmd = {1:"/add",4:"/price",5:"/photo",6:"/status",7:"/hide",22:"/cjmargin"}[step]
                 return self.admin_command(cmd,body,msg,update["update_id"])
         if body == "/":

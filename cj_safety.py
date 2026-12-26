@@ -63,6 +63,20 @@ def rank(data, config=None, fx=None):
     return (-evidence_rank(data), min(prices, default=10**12),
             -data.get('ai',{}).get('score',0),str(data.get('pid','')))
 
+def published_config(shop, meta):
+    """Never replace a saved product-specific freight quote with a lower flat tariff."""
+    import json
+    legacy=json.loads(shop.setting('cj:tariff','{}'))
+    cargo=shop.setting('cj:cargo:rate') or legacy.get('cargo') or meta.get('cargo')
+    margin=shop.setting('cj:margin') or legacy.get('margin') or meta.get('margin')
+    domestic=meta.get('domestic',legacy.get('domestic'))
+    if domestic is None or cargo is None or margin is None:
+        raise cj.CJError('CJ tarifini tekshiring.')
+    # Keep prior delivery costs as the floor; old published listings retain their
+    # saved quote and final checkout is still mandatory.
+    domestic=max(cj.number(domestic),cj.number(legacy.get('domestic',domestic))) if not meta.get('shipping') else cj.number(domestic)
+    return {'cargo':str(max(cj.number(cargo),cj.number(meta.get('cargo',cargo)))), 'margin':str(margin),'domestic':str(domestic)}
+
 def latest_calc(shop,ident):
     """Recompute locally from last observed supplier values, not an API call."""
     import json
@@ -73,8 +87,7 @@ def latest_calc(shop,ident):
     for k in ('usd','grams'):
         for x in m.get('choices',[]): v[k]=str(max(cj.number(v[k]),cj.number(x['variant'][k])))
         if watch.get(k): v[k]=str(max(cj.number(v[k]),cj.number(watch[k])))
-    config=json.loads(shop.setting('cj:tariff','{}')) or m
-    if not all(k in config for k in ('domestic','cargo','margin')): raise cj.CJError('CJ tarifini tekshiring.')
+    config=published_config(shop,m)
     rate=max(cj.number(m.get('exchange')),cj.number(json.loads(shop.setting('cj:watch:'+str(ident),'{}')).get('exchange',m.get('exchange'))))
     if not rate: raise cj.CJError('CJ kursini tekshiring.')
     return safe_quote(v,config,rate)

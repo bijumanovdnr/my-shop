@@ -22,9 +22,11 @@ class ApprovalTests(unittest.TestCase):
         self.app.set_setting('cj:batch',json.dumps({'season':'winter','products':{'P1':1}}))
         self.app.set_setting('cj:tariff',json.dumps({'cargo':'8','domestic':'2','margin':'25'}))
         self.app.set_setting('cj:warehouse','ok')
+        self.app.set_setting('cj:warehouse:address','Test confirmed warehouse')
         self.msg(1,'/autopost on')
         self.app._cj=Mock()
         self.app._cj.detail.side_effect=lambda _:copy.deepcopy(self.raw)
+        self.app._cj.domestic_freight.return_value={'usd':'2','method':'YTO China Domestic','days':'2-3'}
         orig=self.api.call
         def call(method,**params):
             r=orig(method,**params)

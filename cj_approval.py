@@ -6,6 +6,7 @@ import time
 import cj_ai
 import cj_import as cj
 import cj_safety as safety
+import cj_freight as freight
 
 COLORS={'black':'Qora','white':'Oq','beige':'Bej','brown':'Jigarrang','coffee':'Qahvarang','gray':'Kulrang','grey':'Kulrang','dark gray':'To‘q kulrang','dark grey':'To‘q kulrang','light gray':'Och kulrang','navy':'To‘q ko‘k','navy blue':'To‘q ko‘k','blue':'Ko‘k','green':'Yashil','khaki':'Xaki','cream':'Krem','apricot':'O‘rik rang','red':'Qizil','burgundy':'Bordo','pink':'Pushti','yellow':'Sariq','camel':'Tuya rang','off white':'Sutrang','ivory':'Sutrang','black color':'Qora'}
 COLORS.update(silver='Kumush',gold='Oltin',**{'rose gold':'Pushti oltin'})
@@ -85,7 +86,7 @@ def list_reviews(shop,page=0):
             try: d=candidate(shop,pid)
             except cj.CJError: continue
             rows.append(d)
-    config=json.loads(shop.setting('cj:tariff','{}'))
+    config={} if shop.setting('cj:warehouse:address') else json.loads(shop.setting('cj:tariff','{}'))
     rows.sort(key=lambda d:(cj_ai.preference(shop,d),-(d['ai']['score']//10),safety.rank(d,config,report.get('fx'))))
     clothes=[d for d in rows if category(d['title'])!='boshqa']
     extras=[d for d in rows if category(d['title'])=='boshqa']
@@ -133,12 +134,17 @@ def view(shop,ident,page=0):
     rows=[]
     for colors in groups.values():
         sizes=list(by_color[colors[0]])
-        for i in range(0,len(colors),10):
-            batch=colors[i:i+10]
-            ids=[by_color[c][z]['vid'] for c in batch for z in sizes]
-            t=token(shop,{'kind':'variant','pid':d['pid'],'vid':ids[0],'ids':ids,'fingerprint':d['ai']['fingerprint']})
-            label=', '.join(batch)+' · '+', '.join(sizes)
-            rows.append((shop.button('🧾 '+label[:55]+f' ({len(ids)})',f'cjvariant:{t}'),))
+        # Bound each calculation to 10 exact variants, keeping rectangular
+        # color/size groups. Do not spend the whole daily budget on one tap.
+        for k in range(0,len(sizes),10):
+            size_batch=sizes[k:k+10]
+            width=max(1,10//len(size_batch))
+            for i in range(0,len(colors),width):
+                batch=colors[i:i+width]
+                ids=[by_color[c][z]['vid'] for c in batch for z in size_batch]
+                t=token(shop,{'kind':'variant','pid':d['pid'],'vid':ids[0],'ids':ids,'fingerprint':d['ai']['fingerprint']})
+                label=', '.join(batch)+' · '+', '.join(size_batch)
+                rows.append((shop.button('🧾 '+label[:55]+f' ({len(ids)})',f'cjvariant:{t}'),))
     start=0
     rows.append((shop.button('❌ Rad etish',f'cjreject:{ident}'),shop.button('‹ Tavsiyalar','manage:14')))
     evidence="AI rasm va katalog matnini baholadi." if d['ai'].get('visual') else "AI faqat katalog matnini baholadi; rasmni o‘zingiz tekshiring."
@@ -146,15 +152,13 @@ def view(shop,ident,page=0):
     return shop.api.call('sendPhoto',chat_id=shop.admin,photo=vs[start]['photo'],caption=caption[:1000],reply_markup=shop.keys(*rows))
 
 def tariff(shop):
-    config=json.loads(shop.setting('cj:tariff','{}'))
-    if not config or shop.setting('cj:warehouse')!='ok':
-        raise cj.CJError('Avval kargo tarifi va Xitoy ombori tasdiqlanishi kerak. Admin → AI va import: Kargo tarifi orqali haqiqiy Xitoy ichki narxini va ustamani kiriting, Ombor sozlamasida CJ yetkazishini tekshiring.')
-    return config
+    return freight.tariff(shop)
 
 def quote(shop,ident,client):
     item=get_token(shop,ident,'variant'); d=candidate(shop,item['pid'])
     if d['ai']['fingerprint']!=item['fingerprint']: raise cj.CJError('Tavsiya yangilandi. /cjreview orqali qayta oching.')
     config=tariff(shop)
+    if not 1<=len(item.get("ids",[item["vid"]]))<=10: raise cj.CJError("Guruh katta. Tavsiyalarni qayta oching.")
     fresh=client.detail(d['pid']); fresh['season']=d['season']; fresh['audience']=d.get('audience','men')
     if cj_ai.fingerprint(fresh)!=d['ai']['fingerprint']: raise cj.CJError('CJ ma’lumoti o‘zgargan. Yangi importni kuting.')
     choices=[]
@@ -169,13 +173,20 @@ def quote(shop,ident,client):
     if len({(x['size'],x['color']) for x in choices})!=len(sizes)*len(colors) or len(choices)!=len(sizes)*len(colors):
         raise cj.CJError('Rang va o‘lchamlar o‘zgardi. /cjreview')
     fx=cj.usd_rate()
-    v=max((x['variant'] for x in choices),key=lambda x:safety.safe_quote(x,config,fx)['sale'])
+    # Price each exact variant independently and use the highest safe price.
+    # A missing or failed quote blocks this entire group.
+    for choice in choices:
+        choice['freight']=freight.get(shop,client,choice['variant'],config)
+    def calculate(choice):
+        return safety.safe_quote(choice['variant'],freight.config_for(config,choice['freight']),fx)
+    highest=max(choices,key=lambda x:calculate(x)['sale'])
+    v=highest['variant']
     cat,size,color=options(v,fresh['title'])
-    calc=safety.safe_quote(v,config,fx)
+    calc=calculate(highest)
     price=calc['sale']
     title=d['ai']['title'][:58]
     details=', '.join(colors)+' · '+', '.join(sizes)
-    result=shop.api.call('sendPhoto',chat_id=shop.admin,photo=v['photo'],caption=f"🧾 E’lon oldidan tekshirish\n{title}\n{details}\nEng yuqori hisob bo‘yicha yagona narx\nOddiy tannarx: {shop.money(calc['normal'])}\nZaxirali tannarx: {shop.money(calc['high'])}\nVazn: {v['grams']} → {calc['billable']} g · kargo zaxira ${calc['cargo']}/kg\nXitoy ichki zaxira: ${calc['domestic']}\nSotuv narxi: {shop.money(price)}\nTaxminiy zaxirali foyda: {shop.money(calc['profit'])}\nAniq xarajat xariddan oldin tasdiqlanadi.\nMijozga mavjudligi va muddat tasdiqlanishi aytiladi."[:1000])
+    result=shop.api.call('sendPhoto',chat_id=shop.admin,photo=v['photo'],caption=f"🧾 E’lon oldidan tekshirish\n{title}\n{details}\nEng yuqori hisob bo‘yicha yagona narx\nOddiy tannarx: {shop.money(calc['normal'])}\nZaxirali tannarx: {shop.money(calc['high'])}\nVazn: {v['grams']} → {calc['billable']} g · kargo zaxira ${calc['cargo']}/kg\nXitoy ichki: ${highest['freight']['usd']} · {highest['freight']['method']} (CJ hisoboti)\nXitoy ichki zaxira: ${calc['domestic']}\nSotuv narxi: {shop.money(price)}\nTaxminiy zaxirali foyda: {shop.money(calc['profit'])}\nAniq xarajat xariddan oldin tasdiqlanadi.\nMijozga mavjudligi va muddat tasdiqlanishi aytiladi."[:1000])
     photos=result.get('photo') or []
     if not photos or not photos[-1].get('file_id'): raise cj.CJError('Rasm saqlanmadi. E’lon berilmadi.')
     files={v['photo']:photos[-1]['file_id']}
@@ -202,11 +213,20 @@ def approve(shop,ident,source,client):
     variant=next((v for v in fresh['variants'] if v['vid']==q['vid']),None)
     # A changed supplier option, cost, image or weight invalidates the approved quote.
     fx=cj.usd_rate()
-    if variant!=q['variant'] or cj_ai.fingerprint(fresh)!=q['fingerprint'] or cj.number(fx)!=cj.number(q['fx']) or safety.safe_quote(variant,q['tariff'],fx)!=q.get('safety'):
+    if variant!=q['variant'] or cj_ai.fingerprint(fresh)!=q['fingerprint'] or cj.number(fx)!=cj.number(q['fx']) :
         raise cj.CJError('CJ narxi, kursi yoki variant ma’lumoti o‘zgargan. Qayta tekshiring. /cjreview')
     choices=q.get('choices') or [dict(size=q['size'],color=q['color'],variant=variant)]
     live={v['vid']:v for v in fresh['variants']}
     if any(live.get(x['variant']['vid'])!=x['variant'] for x in choices): raise cj.CJError('CJ variantlari o‘zgardi. /cjreview')
+    calculations=[]
+    for x in choices:
+        shipping=freight.get(shop,client,x['variant'],q['tariff'])
+        if shipping!=x.get('freight'):
+            raise cj.CJError('CJ ichki yetkazish narxi yoki usuli o‘zgargan. Qayta hisoblang. /cjreview')
+        calculations.append(safety.safe_quote(x['variant'],freight.config_for(q['tariff'],shipping),fx))
+    if max(c['sale'] for c in calculations)!=q['price'] or calculations[next(i for i,x in enumerate(choices) if x['variant']['vid']==q['vid'])]!=q.get('safety'):
+        raise cj.CJError('Narx hisob-kitobi o‘zgargan. Qayta tekshiring.')
+
     sizes=list(dict.fromkeys(x['size'] for x in choices))
     colors=list(dict.fromkeys(x['color'] for x in choices))
     keys=['cj:published:'+x['variant']['vid'] for x in choices]
@@ -222,7 +242,7 @@ def approve(shop,ident,source,client):
         for prefix,data in [('gallery:',q.get('gallery')),('colorphotos:',q.get('mapping'))]:
             if data: shop.db.execute('INSERT INTO settings VALUES(?,?)',(prefix+str(pid),json.dumps(data)))
         shop.db.execute('INSERT INTO settings VALUES(?,?)',('description:'+str(pid),q['description']))
-        shop.db.execute('INSERT INTO settings VALUES(?,?)',('cj:product:'+str(pid),json.dumps({'pid':q['pid'],'vid':q['vid'],'supplier':variant,'choices':choices,'name':fresh['title'],'sku':fresh.get('sku',''),'exchange':q['fx'],**q['tariff']})))
+        shop.db.execute('INSERT INTO settings VALUES(?,?)',('cj:product:'+str(pid),json.dumps({'pid':q['pid'],'vid':q['vid'],'supplier':variant,'choices':choices,'name':fresh['title'],'sku':fresh.get('sku',''),'exchange':q['fx'],**q['tariff'],'domestic':str(max(cj.number(x['freight']['usd']) for x in choices)),'shipping':{x['variant']['vid']:x['freight'] for x in choices}})))
         shop.db.execute('DELETE FROM settings WHERE key=?',('cj:approval:'+str(ident),))
     return shop.send(shop.admin,f'✅ Mahsulot #{pid} sayt va bot katalogiga qo‘shildi. Kanalga yuborish navbatida. /posts orqali tekshiring.')
 

@@ -127,7 +127,7 @@ def run(store,client,now,limit=MAX_WATCH,fx=None):
             must_pause=current["status"] in UNAVAILABLE or (current.get("option") and baseline(entry).get("option") and current["option"]!=baseline(entry)["option"])
             if current["status"]=="found" and entry["meta"].get("exchange"):
                 try:
-                    cfg=json.loads(store.setting("cj:tariff","{}")) or entry["meta"]
+                    cfg=safety.published_config(store,entry["meta"])
                     rate=max(cj.number(entry["meta"]["exchange"]),cj.number(fx or entry["meta"]["exchange"]))
                     conservative={**current}
                     for k in ('usd','grams'):

@@ -48,13 +48,14 @@ def menu(shop, section=0):
         desc += "\nKimlar uchun: " + cj_ai.AUDIENCES[cj_ai.audience(shop)]
         desc += "\nImport: " + ("yoqilgan" if enabled else "o‘chirilgan")
         desc += "\nAI: " + (("yoqilgan" if ai else "o‘chirilgan") if cj_ai.configured() else "kalit sozlanmagan")
-        desc += "\nCJ ichki limit: 64 jami so‘rov / 24 soat (qo‘lda va avtomatik)."
+        desc += "\nCJ ichki limit: 64 jami so‘rov / 24 soat (qo‘lda va avtomatik). 48 gacha fon ishlari, 16 tasi admin uchun zaxira."
         desc += "\nAI ichki limit: " + cj_ai.budget_status(shop,int(time.time())) + " · har so‘rovda 3 tagacha mahsulot"
         desc += "\n" + cj_ai.status_line(shop,int(time.time()))
-        desc += "\nKargo: " + (f"${tariff['cargo']}/kg · Xitoy ichki ${tariff['domestic']} (taxmin)" if tariff else cj_import.cargo_label(shop))
+        desc += "\nKargo: " + (cj_import.cargo_label(shop) if shop.setting("cj:cargo:rate") else f"${tariff['cargo']}/kg" if tariff else "belgilanmagan")
         if shop.setting("cj:cargo:provider"):
             desc += "\n" + cj_import.cargo_notice(shop)
-            if not tariff: desc += "\nXitoy ichki xarajat: tasdiqlanmagan. " + shop.setting("cj:cargo:sample")
+        desc += "\nXitoy ichki yetkazish: CJ’dan avtomatik, har bir variant tanlanganda. 30 daqiqalik kesh; javob bo‘lmasa e’lon qilinmaydi."
+        desc += "\nUstama: "+str(shop.setting("cj:margin") or tariff.get("margin","belgilanmagan"))+"%"
         desc += "\nOmbor: " + ("tasdiqlangan" if warehouse else "tasdiqlanmagan")
         desc += "\nXitoy ombor manzili: " + ("saqlangan" if shop.setting("cj:warehouse:address") else "kiritilmagan")
         desc += "\n\nFaqat qoralama saralanadi. 🧪 Dastlabki 3 tavsiya sinov uchun. Narxlar zaxira bilan; xariddan avval haqiqiy xarajat tekshiriladi. Siz tasdiqlamaguncha e’lon qilinmaydi."

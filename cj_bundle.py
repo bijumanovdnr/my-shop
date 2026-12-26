@@ -6,6 +6,7 @@ import cj_ai
 import cj_import as cj
 import cj_approval as ap
 import cj_safety as safety
+import cj_freight as freight
 
 NEUTRAL={'Qora','Oq','Bej','Jigarrang','Qahvarang','Kulrang','To‘q kulrang','Och kulrang','To‘q ko‘k','Krem','Tuya rang','Sutrang'}
 TYPES=('ustki','pastki','oyoq')
@@ -54,7 +55,7 @@ def prices(items,config,fx):
     costs=Decimal(0); singles=[]
     for item in items:
         v=item['variant']
-        calc=safety.safe_quote(v,config,fx)
+        calc=safety.safe_quote(v,freight.config_for(config,item['freight']) if 'freight' in item else config,fx)
         singles.append(calc['sale'])
         costs+=calc['high']
     total=sum(singles); discount=total*95//100
@@ -75,7 +76,7 @@ def resolve(shop,items,client,config,fx):
         v=next((v for v in fresh['variants'] if v['vid']==item['vid']),None)
         if not v or not v.get('photo') or ap.options(v,fresh['title'])!=(item['category'],item['size'],item['color']) or shop.setting('cj:published:'+item['vid']):
             raise cj.CJError('Aniq variant o‘zgardi yoki e’lon qilingan. Qayta tanlang.')
-        current.append({**item,'variant':v,'supplier_name':fresh['title'],'supplier_sku':fresh.get('sku',''),'title':d['ai']['title'][:48]+' · '+item['color']+' '+item['size'],'description':d['ai']['description'],'season':d['season']})
+        current.append({**item,'variant':v,'freight':freight.get(shop,client,v,config),'supplier_name':fresh['title'],'supplier_sku':fresh.get('sku',''),'title':d['ai']['title'][:48]+' · '+item['color']+' '+item['size'],'description':d['ai']['description'],'season':d['season']})
     if len({x['audience'] for x in current})!=1: raise cj.CJError('To‘plam mos emas.')
     singles,total,discount=prices(current,config,fx)
     for i,p in zip(current,singles): i['price']=p
@@ -86,7 +87,7 @@ def quote(shop,ident,client):
     items,total,discount=resolve(shop,q['items'],client,config,fx)
     for item in items:
         response=shop.api.call('sendPhoto',chat_id=shop.admin,photo=item['variant']['photo'],
-            caption=item['title']+'\nAlohida: '+shop.money(item['price']))
+            caption=item['title']+'\nCJ ichki: $'+item['freight']['usd']+' · '+item['freight']['method']+'\nAlohida: '+shop.money(item['price']))
         photos=response.get('photo') or []
         if not photos or not photos[-1].get('file_id'): raise cj.CJError('Rasm saqlanmadi.')
         item['photo']=photos[-1]['file_id']
@@ -112,7 +113,7 @@ def approve(shop,ident,source,client):
         raise cj.CJError('Kanalga avtomatik post yoqilmagan.')
     criteria=[{k:v for k,v in item.items() if k in ('pid','vid','fingerprint','audience','category','size','color')} for item in q['items']]
     fresh,total,discount=resolve(shop,criteria,client,q['tariff'],q['fx'])
-    if total!=q['total'] or discount!=q['price'] or any(a['variant']!=b['variant'] for a,b in zip(fresh,q['items'])):
+    if total!=q['total'] or discount!=q['price'] or any(a['variant']!=b['variant'] or a['freight']!=b.get('freight') for a,b in zip(fresh,q['items'])):
         raise cj.CJError('Narx yoki CJ varianti o‘zgardi. Qayta tekshiring.')
     with shop.db:
         if any(shop.setting('cj:published:'+x['vid']) for x in q['items']):
@@ -123,7 +124,7 @@ def approve(shop,ident,source,client):
             ids.append(pid)
             put(shop,'cj:published:'+item['vid'],pid)
             put(shop,'description:'+str(pid),item['description'])
-            put(shop,'cj:product:'+str(pid),json.dumps({'pid':item['pid'],'vid':item['vid'],'supplier':item['variant'],'name':item['supplier_name'],'sku':item['supplier_sku'],'exchange':q['fx'],**q['tariff']}))
+            put(shop,'cj:product:'+str(pid),json.dumps({'pid':item['pid'],'vid':item['vid'],'supplier':item['variant'],'name':item['supplier_name'],'sku':item['supplier_sku'],'exchange':q['fx'],**q['tariff'],'domestic':item['freight']['usd'],'shipping':{item['vid']:item['freight']}}))
         season=cj_ai.SEASONS[q['items'][0]['season']][0]
         title=season+' · '+('Erkaklar' if q['items'][0]['audience']=='men' else 'Ayollar')+' to‘liq obrazi'
         sizes=' / '.join(x['size'] for x in q['items'])
