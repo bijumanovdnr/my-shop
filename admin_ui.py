@@ -96,6 +96,79 @@ def listing(shop, orders, page=0):
     return shop.send(shop.admin, ("📦 Buyurtmani tanlang" if orders else "🛍 Mahsulotni tanlang") if rows else ("Hali buyurtma yo‘q." if orders else "Hali faol mahsulot yo‘q."), reply_markup=shop.keys(*buttons))
 
 
+def color_gallery(shop, row):
+    gallery = json.loads(shop.setting("gallery:"+str(row["id"]), "[]"))
+    return [row["photo"], *gallery] if row["photo"] else gallery
+
+
+def color_mapping(shop, ident):
+    mapping = json.loads(shop.setting("colorphotos:"+str(ident), "{}"))
+    return mapping if isinstance(mapping, dict) else {}
+
+
+def color_editor(shop, row, action, extras):
+    ident = row["id"]
+    colors = json.loads(row["colors"])
+    photos = color_gallery(shop, row)
+    mapping = color_mapping(shop, ident)
+    if not photos or len(photos)>10 or not 1<=len(colors)<=10:
+        return shop.send(shop.admin, "Avval mahsulotga rasm qo‘shing.", reply_markup=shop.keys((shop.button("‹ Mahsulot",f"aprod:{ident}"),)))
+    if action == "acolors":
+        if extras: return
+        rows = [(shop.button(f"{c} · "+(f"{mapping[str(i)]+1}-rasm" if type(mapping.get(str(i))) is int and 0<=mapping[str(i)]<len(photos) else "tanlanmagan"),f"acolor:{ident}:{i}"),) for i,c in enumerate(colors)]
+        return shop.send(shop.admin,"🎨 Qaysi rangning rasmini o‘zgartiramiz?",reply_markup=shop.keys(*rows,(shop.button("‹ Mahsulot",f"aprod:{ident}"),)))
+    if len(extras)!=1: return
+    n=int(extras[0])
+    if action=="acolor":
+        i=n
+        if not 0<=i<len(colors): return
+        current=mapping.get(str(i))
+        j=current if type(current) is int and 0<=current<len(photos) else 0
+    else:
+        i,j=divmod(n,10)
+        if not (0<=i<len(colors) and 0<=j<len(photos)): return
+    if action=="acolorsave":
+        mapping[str(i)]=j
+        shop.set_setting("colorphotos:"+str(ident),json.dumps(mapping))
+        return color_editor(shop,row,"acolors",[])
+    rows=[(shop.button("◀",f"acolorpage:{ident}:{i*10+(j-1)%len(photos)}"),shop.button(f"{j+1}/{len(photos)}",f"acolorpage:{ident}:{i*10+j}"),shop.button("▶",f"acolorpage:{ident}:{i*10+(j+1)%len(photos)}")),
+          (shop.button("✅ Shu rasmni belgilash",f"acolorsave:{ident}:{i*10+j}"),),
+          (shop.button("‹ Ranglar",f"acolors:{ident}"),)]
+    caption=f"🎨 {colors[i]} · {j+1}/{len(photos)}-rasm\nMos rasmni tanlang va tasdiqlang."
+    try:
+        return shop.api.call("sendPhoto",chat_id=shop.admin,photo=photos[j],caption=caption,reply_markup=shop.keys(*rows))
+    except Exception as exc:
+        # No mapping change on a failed preview.
+        return shop.send(shop.admin,"Rasmni ochib bo‘lmadi. Qayta urinib ko‘ring.",reply_markup=shop.keys((shop.button("‹ Ranglar",f"acolors:{ident}"),)))
+
+
+def repair_first_polo_colors(shop):
+    """One-time, narrowly scoped repair of the confirmed manual listing."""
+    key="repair:polo-color-map:20261226"
+    if shop.setting(key): return False
+    rows=shop.db.execute("SELECT * FROM products WHERE title=? AND price=? AND active=1",("Erkaklar uchun keng polo sviter",219000)).fetchall()
+    matches=[]
+    for row in rows:
+        try:
+            if json.loads(row["colors"])!=["Jigarrang","Bej","Qora","Och kulrang"]: continue
+            if json.loads(row["sizes"])!=["M","L","XL","2XL","3XL"]: continue
+            supplier=json.loads(shop.setting("manual:supplier:"+str(row["id"]),"{}"))
+            if supplier.get("source","").strip().casefold()!="cjdropshipping": continue
+            photos=color_gallery(shop,row)
+            if len(photos)!=4 or len(set(photos))!=4: continue
+            if color_mapping(shop,row["id"])!={"0":0,"1":1,"2":2,"3":3}: continue
+            matches.append(row)
+        except (ValueError,TypeError,AttributeError): continue
+    if len(matches)!=1:
+        shop.set_setting(key,"skipped")
+        return False
+    ident=matches[0]["id"]
+    with shop.db:
+        shop.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("colorphotos:"+str(ident),json.dumps({"0":0,"1":1,"2":3,"3":2})))
+        shop.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",(key,str(ident)))
+    return True
+
+
 def item(shop, action, ident, extras, source, STATUSES, NEXT):
     if action in ("aprods","aorders"):
         if extras: return
@@ -124,6 +197,8 @@ def item(shop, action, ident, extras, source, STATUSES, NEXT):
         return fulfillment.card(shop,row,STATUSES,NEXT)
     row=shop.db.execute("SELECT * FROM products WHERE id=? AND active=1",(ident,)).fetchone()
     if not row: return shop.send(shop.admin, "Mahsulot topilmadi yoki yashirilgan.")
+    if action in ("acolors","acolor","acolorpage","acolorsave"):
+        return color_editor(shop,row,action,extras)
     if action=="aprod":
         rows=[]
         if row["paused"]:
@@ -131,6 +206,7 @@ def item(shop, action, ident, extras, source, STATUSES, NEXT):
         else:
             rows.extend([(shop.button("💰 Narx",f"aprice:{ident}"),shop.button("🏷 Chegirma",f"asale:{ident}")),
                          (shop.button("📷 Rasm qo‘shish",f"aphoto:{ident}"),shop.button("Yashirish",f"ahide:{ident}"))])
+        rows.append((shop.button("🎨 Rang va rasmlarni tahrirlash",f"acolors:{ident}"),))
         rows.append((shop.button("‹ Mahsulotlar","aprods:0"),))
         return shop.send(shop.admin,f"🛍 {row['title']}\nNarxi: {shop.money(row['price'])}"+("\n⏸ Buyurtma vaqtincha yopiq." if row["paused"] else "")+cj_watch.card_status(shop,ident)+("\nXitoy manbasi: "+fulfillment.obj(shop,f"manual:supplier:{ident}").get("source","") if shop.setting(f"manual:supplier:{ident}") else ""),reply_markup=shop.keys(*rows))
     if action in ("aresume","aresumeok"):
