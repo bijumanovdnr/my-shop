@@ -64,7 +64,7 @@ def menu(shop, section=0):
                 (key("🚚 Kargo tarifi", 36), key("💰 Ustama", 22)),
                 (key("🏠 Ombor sozlamasi", 37), key("📋 Batafsil holat", 15))]
     elif section == 27:
-        rows = [(key("📊 Bugungi hisobot", 16),), (key("💰 Ustama foizi", 22),), (key("📦 Xarajat kiritish", 31),), (key("💳 Qisman to‘lov sozlamasi",51),)]
+        rows = [(key("📊 Bugungi hisobot", 16),), (key("💰 Ustama foizi", 22),), (key("📦 Xarajat kiritish", 31),), (key("💳 Qisman to‘lov sozlamasi",51),), (shop.button("💳 Karta va cheklar","paycard:0"),)]
     elif section == 28:
         enabled = shop.setting("autopost") == "on"
         desc += "\n\nAvtomatik post: " + ("yoqilgan" if enabled else "o‘chirilgan")
@@ -209,3 +209,4 @@ def wizard_callback(shop, action, nonce, extras, source):
         shop.add_wizard=None; shop.panel_step=None
         data="\n".join(w[k] for k in ("name","price","sizes","colors","category"))
         return shop.admin_command("/add",data,{"photo":[{"file_id":w["photo"]}]} if w.get("photo") else {},source)
+

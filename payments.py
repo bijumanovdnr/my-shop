@@ -52,12 +52,16 @@ def prompt(shop,row,target):
     return shop.send(shop.admin,f"💳 #{oid} · {shop.money(amount)}\n{message}\nBot hech qanday pul o‘tkazmaydi.",
         reply_markup=shop.keys((shop.button("✅ Ha, belgilash",f"apayok:{oid}:{CODES.index(target)}"),),(shop.button("‹ Orqaga",f"aorder:{oid}"),)))
 
-def change(shop,row,target):
+def change(shop,row,target,proof_record=None):
     old=row["payment"]
     if target not in targets(shop,row) or not guard(shop,row,target): return False
     with shop.db:
         updated=shop.db.execute("UPDATE orders SET payment=?,payment_at=? WHERE id=? AND payment=?",(target,int(time.time()),row["id"],old))
         if updated.rowcount!=1: return False
+        if proof_record is not None:
+            import json
+            proof_record={**proof_record,"state":"approved"}
+            shop.db.execute("UPDATE settings SET value=? WHERE key=?",(json.dumps(proof_record),f"payment:proof:{proof_record['id']}"))
     fresh=shop.db.execute("SELECT * FROM orders WHERE id=?",(row["id"],)).fetchone()
     if target=="refunded": loyalty.release_discount(shop,fresh)
     loyalty.settle(shop,row["id"])
@@ -65,3 +69,4 @@ def change(shop,row,target):
         ("\n"+loyalty.plan_text(shop,fresh) if loyalty.plan(shop,row["id"]) else ""))
     loyalty.invite(shop,fresh)
     return True
+

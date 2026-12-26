@@ -348,9 +348,11 @@ def finance_confirm(shop,oid):
             (oid,data["cost"],data["total"],data["advance"],data["discount"],int(time.time())))
         if cur.rowcount!=1: return
         if data["discount"]: ledger(shop.db,oid,row["uid"],"redeem",-data["discount"])
+    import payment_receipts
+    btn=payment_receipts.order_button(shop,row)
     shop.best_effort(row["uid"],f"📋 Buyurtma #{oid} · to‘lov rejasi\n"
-        +plan_text(shop,row)+"\nTo‘lov rekvizitlari va qaytarish shartlarini admin bilan kelishing. Bot pul olmaydi.",
-        reply_markup=shop.keys((shop.button("💬 Bog‘lanish","menu:4"),),(shop.button("📦 Buyurtmalarim","menu:2"),)))
+        +plan_text(shop,row)+"\nTo‘lov va qaytarish shartlarini do‘kon bilan kelishing. Bot pul olmaydi.",
+        reply_markup=shop.keys(*([btn] if btn else []),(shop.button("💬 Bog‘lanish","menu:4"),),(shop.button("📦 Buyurtmalarim","menu:2"),)))
     return shop.send(shop.admin,"✅ Reja saqlandi va mijozga bildirishnoma yuborishga urinish bajarildi.")
 
 def plan_text(shop,row):
@@ -419,3 +421,4 @@ def smm_post(shop):
         shop.set_setting("smm:status","check"); return shop.send(shop.admin,"Natija noma’lum. Takrorlamang; kanalni tekshiring.")
     shop.set_setting("smm:status","posted")
     return shop.send(shop.admin,"✅ Tasdiqlangan SMM posti kanalga joylandi.")
+

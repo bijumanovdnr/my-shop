@@ -14,6 +14,7 @@ import admin_ui
 import fulfillment
 import delivery
 import payments
+import payment_receipts
 import loyalty
 import telegram_webhook
 from storage import Postgres
@@ -360,6 +361,19 @@ class Shop:
             return
         action, value, *extras = data.split(":")
         n=int(value)
+        if action in ("paycard","payenable","payreview","payaccept","payreject"):
+            if uid!=self.admin or extras: return
+            if action=="paycard": return payment_receipts.admin_action(self,n)
+            if action=="payenable": return payment_receipts.enable(self,n)
+            if action=="payreview": return payment_receipts.review(self,n)
+            return payment_receipts.decide(self,n,action=="payaccept")
+        if action in ("payorder","paysend") and not extras:
+            if self.trial and not self.relay and uid!=self.admin: return
+            loyalty.clear(self,uid)
+            delivery.clear(self,uid)
+            self.ask_pending.discard(uid)
+            if uid==self.admin: self.panel_step=None
+            return (payment_receipts.instructions if action=="payorder" else payment_receipts.begin)(self,uid,n)
         if action=="coin" and not extras:
             loyalty.clear(self,uid)
             return loyalty.customer(self,uid)
@@ -381,6 +395,7 @@ class Shop:
         if action == "menu" and not extras:
             loyalty.clear(self,uid)
             delivery.clear(self,uid)
+            payment_receipts.clear(self,uid)
             self.ask_pending.discard(uid)
             if uid == self.admin:
                 self.panel_step = None
@@ -419,6 +434,7 @@ class Shop:
             if num == 51: return loyalty.finance_switch(self)
             if num in (52,55):
                 self.set_setting("finance:enabled","on" if num==52 else "off")
+                if num==55: self.set_setting(payment_receipts.ENABLE_KEY,"off")
                 return loyalty.finance_switch(self)
             if num == 53:
                 self.panel_step=53
@@ -768,7 +784,9 @@ class Shop:
             loyalty.settle(self,int(oid))
             if status=="yetkazildi": loyalty.invite(self,updated)
             try:
-                self.send(row["uid"], f"Buyurtma #{oid}: {STATUSES[status]}. Xaridingiz barakali bo‘lsin! 🤍")
+                btn=payment_receipts.order_button(self,updated)
+                self.send(row["uid"], f"Buyurtma #{oid}: {STATUSES[status]}. Xaridingiz barakali bo‘lsin! 🤍",
+                    **({"reply_markup":self.keys(btn)} if btn else {}))
             except TelegramError:
                 return self.send(self.admin, "Holat saqlandi, lekin mijozga xabar yetkazilmadi.")
             return self.send(self.admin, f"Buyurtma #{oid} yangilandi.")
@@ -810,6 +828,9 @@ class Shop:
             text=f"#{o['id']} {o['title']} · {self.money(o['price']*o['quantity'])} · {o['size']}/{o['color']} ×{o['quantity']} · {STATUSES[o['status']]} · 💳 {payments.LABELS[o['payment']]}"
             p=loyalty.plan(self,o["id"])
             if p: text+="\n"+loyalty.plan_text(self,o)
+            if not admin:
+                pay_button=payment_receipts.order_button(self,o)
+                if pay_button: keys.append(pay_button)
             if not admin and o["status"]=="yetkazildi" and o["payment"]=="paid" and not self.db.execute("SELECT 1 FROM reviews WHERE oid=?",(o["id"],)).fetchone():
                 keys.append((self.button(f"⭐ #{o['id']} Fikr bildirish",f"review:{o['id']}"),))
             if not admin and not p and o["status"] in ("yangi","qabul") and o["payment"]=="pending" and loyalty.balance(self.db,uid)>0:
@@ -850,6 +871,7 @@ class Shop:
             if not body.startswith("/"):
                 if isinstance(step,tuple):
                     action,ident=step
+                    if action=="paycard": return payment_receipts.save_card(self,body,msg)
                     if action=="finprice": return loyalty.finance_input(self,ident,body)
                     if action=="wizard": return admin_ui.wizard_input(self,ident,body,msg)
                     if action=="cjcost": return fulfillment.save_quote(self,ident,body,STATUSES,NEXT)
@@ -886,6 +908,7 @@ class Shop:
             return self.help(uid)
         match = re.match(r"^(/\w+)(?:@(\w+))?(?:\s+|$)([\s\S]*)$", body)
         if not match:
+            if payment_receipts.receive(self,uid,msg,update["update_id"]): return
             if loyalty.review_input(self,uid,msg,body): return
             if body and delivery.handle_text(self,uid,body): return
             if uid in self.ask_pending and body:
@@ -896,6 +919,7 @@ class Shop:
             return
         self.ask_pending.discard(uid)
         delivery.clear(self,uid)
+        payment_receipts.clear(self,uid)
         loyalty.clear(self,uid)
         if uid == self.admin: self.add_wizard = None
         cmd, mention, arg = match.groups()
@@ -1184,4 +1208,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
