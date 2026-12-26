@@ -257,7 +257,10 @@ class Shop:
         base=f"https://t.me/{self.username}?start="
         catalog={"text":"✨ Kolleksiyani ko‘rish","url":base+"catalog"}
         if pid is None: return self.keys((catalog,))
-        return self.keys(({"text":"🛍 Kiyimni ko‘rish · buyurtma","url":base+f"p_{pid}"},),(catalog,))
+        rows=[({"text":"🛍 Buyurtma berish","url":base+f"p_{pid}"},catalog), ({"text":"💬 Savol berish","url":base+"ask"},)]
+        review=loyalty.url(self)
+        if review: rows[-1]+=({"text":"⭐ Mijozlar fikri","url":review},)
+        return self.keys(*rows)
 
     def link_channel_post(self, post, pid=None):
         # Only add buttons to the configured channel. Preserve unrelated existing buttons.
@@ -267,7 +270,7 @@ class Shop:
         # Product links are added to manual product posts; generic posts retain their custom keyboards.
         if pid is None and (old or self.db.execute("SELECT id FROM products WHERE post_id=?", (post["message_id"],)).fetchone()): return
         urls={b.get("url") for row in old for b in row}
-        add=[row for row in wanted if row[0]["url"] not in urls]
+        add=[missing for row in wanted if (missing:=[b for b in row if b.get("url") not in urls])]
         if not add:return
         try:
             self.api.call("editMessageReplyMarkup",chat_id=post["chat"]["id"],message_id=post["message_id"],reply_markup={"inline_keyboard":old+add})
@@ -282,14 +285,14 @@ class Shop:
                 f"💰 Narxi: {self.money(p['price'])}\n"
                 f"📏 O‘lchamlar: {', '.join(json.loads(p['sizes']))}\n"
                 f"🎨 Ranglar: {', '.join(json.loads(p['colors']))}\n\n"
-                "Yoqqan bo‘lsa, o‘zingizga mos variantni tanlang. 🤍\n"
-                "Mavjudligi va yetkazish muddatini do‘kon tasdiqlaydi.")
+                "✈️ Taxminiy yetkazish: 10–15 kun\n"
+                "💳 Avans, qolgani kelganda · tasdiqdan so‘ng.")
         description=self.setting("description:"+str(p["id"]))[:400]
         if description:
             text += "\n\n"+description
         bundle=self.setting("cj:bundle:"+str(p["id"]))
         if bundle or self.setting("cj:product:"+str(p["id"])):
-            text += "\n\nOldindan buyurtma: mavjudlik va yakuniy xarajat tasdiqlanguncha to‘lov qilmang."
+            text += "\nTasdiqlanmaguncha pul yubormang."
         if bundle:
             info=json.loads(bundle)
             text += "\n\nDonalab e’lon narxi: "+self.money(info["single_total"])+"\nTo‘plam chegirmasi: 5%"
@@ -308,19 +311,21 @@ class Shop:
                 else:
                     if description and len(description)<=80: lines.append(description)
                     lines.extend(["📏 "+", ".join(json.loads(p["sizes"])),"🎨 "+", ".join(json.loads(p["colors"]))])
-                lines.append("Oldindan buyurtma · Mavjudlik tasdiqlanguncha to‘lamang.")
+                lines.extend(["✈️ Taxminiy yetkazish: 10–15 kun","💳 Avans, qolgani kelganda · tasdiqdan so‘ng."])
                 text="\n".join(lines)
             args={"reply_markup":self.channel_buttons(p["id"])}
             if album:
                 # Telegram albums cannot have inline keyboards; keep a tappable order URL in the first caption.
                 text+="\n🛍 Buyurtma: https://t.me/"+self.username+"?start=p_"+str(p["id"])
+                text+="\n💬 Savol: https://t.me/"+self.username+"?start=ask"
+                if loyalty.url(self): text+="\n⭐ Fikrlar: "+loyalty.url(self)
                 args={}
         else:
             rows=[]
             if len(gallery)>1:
                 photo_index%=len(gallery)
                 rows.append((self.button("◀",f"photo:{p['id']}:{(photo_index-1)%len(gallery)}"),self.button(f"{photo_index+1}/{len(gallery)}",f"photo:{p['id']}:{photo_index}"),self.button("▶",f"photo:{p['id']}:{(photo_index+1)%len(gallery)}")))
-            rows.append((self.button("🛍 Buyurtma berish", f"buy:{p['id']}"),))
+            rows.append((self.button("🛍 Buyurtma berish", f"buy:{p['id']}"),self.button("💬 Savol","menu:4")))
             args={"reply_markup":self.keys(*rows)}
         if self.trial and not self.relay and not channel and chat != self.admin:
             text += "\n\nHaqiqiy buyurtma hali ochilmagan."
@@ -405,6 +410,11 @@ class Shop:
             return
         action, value, *extras = data.split(":")
         n=int(value)
+        if action=="areply" and not extras:
+            if uid!=self.admin or n<=0: return
+            self.panel_step=("replycustomer",n)
+            self.add_wizard=None
+            return self.send(self.admin,"💬 Mijozga javobingizni yozing.",reply_markup=self.keys((self.button("‹ Bekor qilish","manage:0"),)))
         if action in ("paycard","payenable","payreview","payaccept","payreject"):
             if uid!=self.admin or extras: return
             if action=="paycard": return payment_receipts.admin_action(self,n)
@@ -671,8 +681,9 @@ class Shop:
         if cmd == "/reply":
             target, _, body = arg.partition(" ")
             if re.fullmatch(r"[1-9][0-9]{0,17}",target) and body:
-                self.send(int(target), "🤍 DON WEAR · " + body[:2000])
-                return self.send(self.admin,"Javob yuborildi.")
+                try: self.send(int(target), "🤍 DON WEAR · " + body[:2000],reply_markup=self.keys((self.button("💬 Javob yozish","menu:4"),)))
+                except TelegramError: return self.send(self.admin,"Javob yetkazilmadi. Mijoz botni bloklagan bo‘lishi mumkin.")
+                return self.send(self.admin,"✅ Javob yuborildi.")
             return self.send(self.admin,"/reply TelegramID javob")
         if cmd in ("/price","/sale"):
             match = re.fullmatch(r"([1-9][0-9]{0,17}) ([1-9][0-9]{0,8})",arg)
@@ -848,7 +859,7 @@ class Shop:
 
     def forward_request(self, uid, detail, ids=()):
         try:
-            self.send(self.admin, f"🛍 Yangi buyurtma\n{detail}\n\n/reply {uid} javob\n/orders",reply_markup=fulfillment.notice_keys(self,uid,ids))
+            self.send(self.admin, f"🛍 Yangi buyurtma\n{detail}",reply_markup=fulfillment.notice_keys(self,uid,ids))
             return True
         except TelegramError:
             self.send(uid, "Yetkazilganini tasdiqlay olmadik. /ask orqali aniqlashtiring.")
@@ -856,14 +867,15 @@ class Shop:
 
     def contact(self, uid, text):
         try:
-            self.send(self.admin, f"{text}\n\n/reply {uid} javob")
+            latest=self.db.execute("SELECT id FROM orders WHERE uid=? ORDER BY id DESC LIMIT 1",(uid,)).fetchone()
+            self.send(self.admin, f"💬 Mijoz xabari\n{text[:1200]}",reply_markup=fulfillment.notice_keys(self,uid,[latest["id"]] if latest else []))
         except TelegramError:
             return self.send(uid,"Xabar yetkazilmadi. Qayta urinib ko‘ring.")
         return self.send(uid,"Xabaringiz do‘konga yetkazildi. Jazakallohu xayran! 🤍")
 
     def receipt(self, uid, text, oid):
         self.clear_legacy_keyboard(uid)
-        text += f"\n\n📍 Yetkazish ma’lumotlarini quyidagi tugma bilan kiriting.\nYangi buyurtmani bekor qilish uchun /cancel {oid}"
+        text += f"\n\n✈️ Taxminiy yetkazish: 10–15 kun.\n💳 Avans va qoldiqni do‘kon tasdiqlaydi.\n📍 Telefon va manzilni kiriting.\nBekor qilish: /cancel {oid}"
         if self.relay and not self.persistent:
             text += "\nTarix vaqtincha saqlanadi. Ushbu xabarni saqlab qo‘ying."
         try:
@@ -921,6 +933,12 @@ class Shop:
         old_button = body in MENU_ACTIONS
         body = MENU_ACTIONS.get(body, body)
         if old_button: self.clear_legacy_keyboard(uid)
+        if uid==self.admin and isinstance(self.panel_step,tuple) and self.panel_step[0]=="replycustomer" and not body.startswith("/"):
+            target=self.panel_step[1]
+            if not msg.get("text") or not body:
+                return self.send(uid,"Javobingizni matn qilib yozing yoki /panel bilan bekor qiling.")
+            self.panel_step=None
+            return self.admin_command("/reply",str(target)+" "+body,msg,update["update_id"])
         if uid == self.admin and msg.get("text"):
             cj_pid=cj_import.link_pid(body)
             if cj_pid:
@@ -972,6 +990,7 @@ class Shop:
                 return self.contact(uid,"💬 "+body[:1200])
             if body and re.match(r"(?i)^(assalomu|asalomu|salom|assalom)",body):
                 return self.welcome(uid,user.get("first_name",""))
+            if body and uid!=self.admin: return self.contact(uid,body)
             return
         self.ask_pending.discard(uid)
         delivery.clear(self,uid)
@@ -987,6 +1006,9 @@ class Shop:
         if cmd == "/start" and arg.startswith("ref_"):
             loyalty.attribute(self,uid,arg.strip())
             return self.welcome(uid,user.get("first_name",""))
+        if cmd == "/start" and arg.strip()=="ask":
+            self.ask_pending.add(uid)
+            return self.send(uid,"💬 Savolingizni yozing. Inshaalloh, tez orada javob beramiz.",reply_markup=self.keys((self.button("‹ Menyu","menu:0"),)))
         if cmd == "/start" and not arg.strip():
             return self.welcome(uid, user.get("first_name", ""))
         if cmd == "/menu":
@@ -1052,6 +1074,25 @@ class Shop:
             return self.orders(uid)
         if uid == self.admin:
             return self.admin_command(cmd, arg.strip(), msg, update["update_id"])
+
+    def refresh_first_polo_notice(self):
+        key="ui:polo-notice:20261227"
+        if not self.sync or self.setting(key): return
+        cid=self.setting("channel_id")
+        if not re.fullmatch(r"-[0-9]{1,20}",cid): return
+        rows=self.db.execute("SELECT * FROM products WHERE title=? AND active=1 AND paused=0 AND post='sent' AND post_id IS NOT NULL",("Erkaklar uchun keng polo sviter",)).fetchall()
+        if len(rows)!=1: return
+        row=rows[0]
+        try:
+            supplier=json.loads(self.setting("manual:supplier:"+str(row["id"]),"{}"))
+            if supplier.get("source","").strip().casefold()!="cjdropshipping": return
+            self.card(int(cid),row,channel=True,edit=True)
+        except (ValueError,TypeError,AttributeError): return
+        except TelegramError as exc:
+            LOG.warning("Existing polo post notice could not be edited: %s",exc.code)
+            return
+        self.set_setting(key,str(row["id"]))
+        LOG.info("Existing polo channel post notice updated without reposting.")
 
     def publish_one(self, now=None):
         now = int(time.time()) if now is None else now
@@ -1185,6 +1226,7 @@ def main():
         if inbox:
             telegram_webhook.register(api,public_url,inbox.secret)
             inbox.ready.set()
+        shop.refresh_first_polo_notice()
         if shop.setting("ui:commands:version")!="2026-12-welcome-delay-v1":
             configure_bot(api, int(admin), trial=trial)
             shop.set_setting("ui:commands:version","2026-12-welcome-delay-v1")
