@@ -1,6 +1,6 @@
 import sqlite3
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, call
 from main import Shop
 from test_main import FakeTelegram
 from cj_import import Client, CJError, price_usz, run_probe
@@ -25,6 +25,55 @@ class CJTests(unittest.TestCase):
         self.assertEqual(self.shop.setting("cj:last"),"P1")
         self.assertEqual(self.db.execute("SELECT count(*) FROM products").fetchone()[0],0)
         self.assertEqual(self.api.actions,[])
+    def test_factory_stock_and_unfiltered_detail(self):
+        row=self.data["variants"][0]
+        row["inventories"]=[{"countryCode":"CN","totalInventory":0,"cjInventory":0,"factoryInventory":12}]
+        with patch.object(self.client,"request",return_value=self.data) as request:
+            self.assertEqual(self.client.detail("P1")["variants"][0]["vid"],"V1")
+            self.assertFalse(self.client.inspect("P1")["variants"]["V1"]["cn_zero"])
+            self.assertEqual(request.call_args_list,[call("product/query",{"pid":"P1"})]*2)
+
+    def test_variant_endpoint_fallback_and_no_wrong_product(self):
+        base={**self.data,"variants":[]}
+        variant={"pid":"P1","vid":"V2","variantWeight":430,"variantSellPrice":8,"variantKey":"Black-L"}
+        with patch.object(self.client,"request",side_effect=[base,[dict(variant,pid="OTHER"),variant]]) as request:
+            got=self.client.detail("P1")
+            self.assertEqual([v["vid"] for v in got["variants"]],["V2"])
+            self.assertEqual(request.call_args_list,[call("product/query",{"pid":"P1"}),call("product/variant/query",{"pid":"P1"})])
+        with patch.object(self.client,"request",side_effect=[base,[dict(variant,variantWeight=0)]]):
+            with self.assertRaisesRegex(CJError,"aniq variant"): self.client.detail("P1")
+        self.client.background=True
+        with patch.object(self.client,"request",return_value=base) as request:
+            with self.assertRaises(CJError): self.client.detail("P1")
+            self.assertEqual(request.call_count,1)
+
+    def test_known_unavailable_never_falls_back(self):
+        for rows in ([{"countryCode":"CN","totalInventory":"0","factoryInventory":0}],
+                     [{"countryCode":"US","totalInventory":9}]):
+            self.data["variants"][0]["inventories"]=rows
+            with patch.object(self.client,"request",return_value=self.data) as request:
+                with self.assertRaisesRegex(CJError,"mavjud variant"): self.client.detail("P1")
+                self.assertEqual(request.call_count,1)
+
+    def test_private_quote_for_different_product(self):
+        self.shop._cj=self.client
+        self.shop.set_setting("cj:warehouse","ok")
+        self.shop.set_setting("cj:warehouse:address","Confirmed warehouse")
+        self.shop.set_setting("cj:cargo:rate","9.49")
+        self.shop.set_setting("cj:margin","30")
+        other={"pid":"P2","productNameEn":"Men Casual Trousers","variants":[]}
+        v={"pid":"P2","vid":"V2","variantWeight":450,"variantSellPrice":8,"variantKey":"Black-L"}
+        with patch("cj_import.usd_rate",return_value="12500"),patch("cj_ai.Client.generate",side_effect=AssertionError("no AI")),patch.object(self.client,"request",side_effect=[other,[v],[{"logisticName":"YTO","logisticPrice":1.49}]]) as request:
+            for uid in (2,1):
+                self.shop.handle({"update_id":uid,"message":{"chat":{"type":"private","id":uid},"from":{"id":uid},"text":"/cjquote P2"}})
+            result=[m for _,m in self.api.actions if m.get("chat_id")==1][-1]["text"]
+            self.assertIn("Xitoy ichki: $1.49",result)
+            self.assertIn("450 g",result)
+            self.assertIn("Tavsiya sotuv narxi",result)
+            self.assertEqual(request.call_count,3)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM products").fetchone()[0],0)
+        self.assertFalse(self.shop.setting("cj:draft:P2"))
+
     def test_admin_only(self):
         self.shop._cj=self.client
         with patch.object(self.client,"search") as search:

@@ -160,7 +160,10 @@ def quote(shop,ident,client):
     config=tariff(shop)
     if not 1<=len(item.get("ids",[item["vid"]]))<=10: raise cj.CJError("Guruh katta. Tavsiyalarni qayta oching.")
     fresh=client.detail(d['pid']); fresh['season']=d['season']; fresh['audience']=d.get('audience','men')
-    if cj_ai.fingerprint(fresh)!=d['ai']['fingerprint']: raise cj.CJError('CJ ma’lumoti o‘zgargan. Yangi importni kuting.')
+    if cj_ai.fingerprint(fresh)!=d['ai']['fingerprint']:
+        fresh['updated']=int(time.time())
+        cj.save_draft(shop,fresh)
+        raise cj.CJError('CJ variantlari yangilandi. Qoralama saqlandi; AI bepul navbatda yana baholaydi. /cjreview')
     choices=[]
     available={x['vid']:x for x in eligible(shop,fresh)}
     for vid in item.get('ids',[item['vid']]):

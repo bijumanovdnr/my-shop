@@ -90,6 +90,42 @@ def valid_photo(url):
     except (ValueError, TypeError):
         return False
 
+def cn_unavailable(variant):
+    """Honor explicit China stock evidence; factory stock counts even if CJ stock is zero."""
+    rows=variant.get("inventories")
+    if not isinstance(rows,list) or not rows: return False
+    cn=[r for r in rows if isinstance(r,dict) and r.get("countryCode")=="CN"]
+    if not cn: return any(isinstance(r,dict) and r.get("countryCode") for r in rows)
+    def quantity(value):
+        return int(value) if type(value) in (str,int) and str(value).isdigit() else None
+    def counts(row):
+        values=[quantity(row.get(k)) for k in ("totalInventory","cjInventory","factoryInventory")]
+        stock=row.get("stock")
+        if isinstance(stock,list):
+            values.extend(quantity(r.get(k)) for r in stock if isinstance(r,dict) for k in ("inventory","factoryInventory"))
+        return values
+    if any(n is not None and n>0 for r in cn for n in counts(r)): return False
+    # Only explicit, known zero inventory is a negative observation.
+    return all(quantity(r.get("totalInventory"))==0 or
+               (quantity(r.get("cjInventory"))==0 and quantity(r.get("factoryInventory"))==0)
+               for r in cn)
+
+def parse_variants(data, rows):
+    result=[]
+    for v in rows:
+        if not isinstance(v,dict) or not PID.fullmatch(str(v.get("vid",""))) or (v.get("pid") and str(v["pid"])!=str(data["pid"])) or cn_unavailable(v):
+            continue
+        try:
+            cost=number(v.get("variantSellPrice"))
+            grams=max(number(w) for w in (v.get("packingWeight"),v.get("variantWeight"),data.get("packingWeight"),data.get("packWeight")) if w is not None and w!="")
+            if not cost or not grams: continue
+        except (CJError,ValueError): continue
+        photo=v.get("variantImage") or data.get("bigImage") or ""
+        result.append({"vid":str(v["vid"]),"option":text(v.get("variantKey") or v.get("variantNameEn"),100),
+            "usd":str(cost),"grams":str(grams),"photo":photo if valid_photo(photo) else ""})
+        if v.get("variantSku"): result[-1]["sku"]=text(v["variantSku"],100)
+    return result
+
 class Client:
     def __init__(self, key=None, background=False):
         self.background = background
@@ -162,37 +198,48 @@ class Client:
     def detail(self,pid):
         if not PID.fullmatch(pid):
             raise CJError("CJ mahsulot ID noto‘g‘ri.")
-        data = self.request("product/query", {"pid":pid,"countryCode":"CN"})
+        # CJ's countryCode filter may hide factory-stock variants. Request the full
+        # catalogue once; reject explicit China stock failures and require CN freight
+        # before publishing. A catalogue entry alone is not proof of purchasability.
+        data = self.request("product/query", {"pid":pid})
         if not isinstance(data,dict) or str(data.get("pid")) != pid:
             raise CJError("Mahsulot topilmadi.")
         status=data.get("status")
         if type(status) in (int,str) and str(status).isdigit() and str(status)!="3":
             raise CJUnavailable("not_listed")
         from cj_safety import evidence
-        result = {"pid":pid,"title":text(data.get("productNameEn"),160),"sku":text(data.get("productSku"),100),"variants":[], "evidence":evidence(data)}
-        for v in data.get("variants") or []:
-            if not isinstance(v,dict) or not PID.fullmatch(str(v.get("vid",""))):
-                continue
-            try:
-                cost=number(v.get("variantSellPrice"))
-                grams=max(number(w) for w in (v.get("packingWeight"),v.get("variantWeight"),data.get("packingWeight"),data.get("packWeight")) if w is not None and w!="")
-                if not cost or not grams: continue
-            except (CJError,ValueError): continue
-            cn=[r for r in (v.get("inventories") or []) if isinstance(r,dict) and r.get("countryCode")=="CN"]
-            if cn and all(type(r.get("totalInventory")) is int and r["totalInventory"]==0 for r in cn): continue
-            photo=v.get("variantImage") or data.get("bigImage") or ""
-            result["variants"].append({"vid":str(v["vid"]),"option":text(v.get("variantKey") or v.get("variantNameEn"),100),
-                "usd":str(cost),"grams":str(grams),"photo":photo if valid_photo(photo) else ""})
-            if v.get("variantSku"):
-                result["variants"][-1]["sku"]=text(v["variantSku"],100)
-        if not result["title"] or not result["variants"]:
-            raise CJError("Xitoydagi variant narxi yoki vazni yetishmaydi.")
-        return result
+        title=text(data.get("productNameEn"),160)
+        if not title: raise CJError("CJ mahsulot nomini qaytarmadi. E’lon berilmadi.")
+        raw=data.get("variants")
+        rows=raw if isinstance(raw,list) else []
+        variants=parse_variants(data,rows)
+        blocked={str(v["vid"]) for v in rows if isinstance(v,dict) and v.get("vid") and cn_unavailable(v)}
+        original={str(v["vid"]):v for v in rows if isinstance(v,dict) and v.get("vid")}
+        # One extra read only on demand, not in the periodic scan, and only when
+        # variant details are incomplete. Never revive known unavailable variants.
+        if not variants and not self.background and (not original or set(original)-blocked):
+            extra=self.request("product/variant/query",{"pid":pid})
+            if isinstance(extra,list):
+                merged=[]
+                for v in extra:
+                    if not isinstance(v,dict) or str(v.get("pid",""))!=pid: continue
+                    vid=str(v.get("vid",""))
+                    if vid in blocked or (original and vid not in original): continue
+                    old=original.get(vid,{})
+                    combined={**old,**{k:x for k,x in v.items() if x is not None and x!=""}}
+                    if cn_unavailable(old): continue
+                    merged.append(combined)
+                variants=parse_variants(data,merged)
+        if not variants:
+            if original and set(original)<=blocked:
+                raise CJError("CJ Xitoyda sotish uchun mavjud variant qaytarmadi. Boshqa mahsulotni tanlang.")
+            raise CJError("CJ aniq variant narxi yoki vaznini qaytarmadi. E’lon berilmadi; boshqa mahsulotni tanlang.")
+        return {"pid":pid,"title":title,"sku":text(data.get("productSku"),100),"variants":variants,"evidence":evidence(data)}
 
     def inspect(self,pid):
         """Same product/query route as detail, preserve availability evidence."""
         if not PID.fullmatch(pid): raise CJError("CJ mahsulot ID noto‘g‘ri.")
-        data=self.request("product/query",{"pid":pid,"countryCode":"CN"})
+        data=self.request("product/query",{"pid":pid})
         if not isinstance(data,dict) or str(data.get("pid"))!=pid:
             raise CJError("CJ nazorati: javob noaniq.")
         status=data.get("status")
@@ -205,9 +252,7 @@ class Client:
         for v in rows:
             if not isinstance(v,dict) or not PID.fullmatch(str(v.get("vid",""))):
                 raise CJError("CJ nazorati: variant javobi noaniq.")
-            # Explicit CN inventory quantities only, including factory stock.
-            cn=[r for r in v["inventories"] if isinstance(r,dict) and r.get("countryCode")=="CN"] if isinstance(v.get("inventories"),list) else []
-            zero=bool(cn) and all(type(r.get("totalInventory")) is int and r["totalInventory"]==0 for r in cn)
+            zero=cn_unavailable(v)
             result[str(v["vid"])]={"usd":decimal(v.get("variantSellPrice")),
                 "grams":decimal(max((number(w) for w in (v.get("packingWeight"),v.get("variantWeight"),data.get("packingWeight"),data.get("packWeight")) if w is not None and w!=""),default=0)),
                 "option":text(v.get("variantKey") or v.get("variantNameEn"),100),"cn_zero":zero}
@@ -617,11 +662,37 @@ def draft_message(data):
     return ("CJ xomaki mahsulot (mijozga ko‘rinmaydi)\n"+data["title"]+review+"\nPID: "+data["pid"]+"\n"+"\n".join(rows)
             +"\n\nE’lon qilishdan oldin DTD tarifi va ombor qabulini tasdiqlang. /cjpublish")
 
+def quote_probe(shop,client,pid):
+    """Private one-variant diagnostic: no publication, purchase, AI or draft creation."""
+    import cj_approval
+    import cj_freight
+    import cj_safety
+    config=cj_freight.tariff(shop)
+    data=client.detail(pid)
+    variants=[v for v in data["variants"] if cj_approval.options(v,data["title"])]
+    if not variants: raise CJError("CJ aniq rang va o‘lchamni qaytarmadi. Boshqa mahsulotda sinang.")
+    v=min(variants,key=lambda x:(number(x["usd"])+number(x["grams"])/1000*number(config["cargo"]),x["vid"]))
+    shipping=cj_freight.get(shop,client,v,config)
+    calculation=cj_safety.safe_quote(v,cj_freight.config_for(config,shipping),usd_rate())
+    _,size,color=cj_approval.options(v,data["title"])
+    return shop.send(shop.admin,"🧪 CJ narx sinovi (maxfiy)\n"+data["title"]+
+        "\n"+color+" · "+size+" · "+v.get("sku",v["vid"])+
+        "\nMahsulot: $"+v["usd"]+" · "+v["grams"]+" g"+
+        "\nXitoy ichki: $"+shipping["usd"]+" · "+shipping["method"]+
+        "\nDTD AVIA: $"+config["cargo"]+"/kg · ustama "+config["margin"]+"%"+
+        "\nOddiy tannarx: "+shop.money(calculation["normal"])+
+        "\nZaxirali tannarx: "+shop.money(calculation["high"])+
+        "\nTavsiya sotuv narxi: "+shop.money(calculation["sale"])+
+        "\nMavjudlik va aniq manzil xariddan oldin tekshiriladi. E’lon, buyurtma va to‘lov qilinmadi.")
+
 def admin_command(shop, cmd, arg, source):
     client=getattr(shop,"_cj",None)
     if client is None: client=shop._cj=Client()
     try:
         if cmd=="/cjauto": return auto_settings(shop,arg)
+        if cmd=="/cjquote":
+            if not PID.fullmatch(arg): return shop.send(shop.admin,"/cjquote CJ_ID")
+            return quote_probe(shop,client,arg)
         if cmd=="/cjtest":
             return shop.send(shop.admin,draft_message(run_probe(shop,client)))
         if cmd=="/cjsearch":

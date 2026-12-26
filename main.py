@@ -64,6 +64,7 @@ ADMIN_COMMANDS = [
     ("cjseason", "Qish, bahor, yoz yoki kuzni tanlash"),
     ("adminhelp", "Admin buyruqlari va vazifalari"),
     ("cjtest", "CJ API va maxfiy import sinovi"),
+    ("cjquote", "CJ variant va yetkazish narxi sinovi"),
     ("cjsearch", "CJ mahsulot qidirish"),
     ("cjimport", "CJ mahsulotni xomaki yuklash"),
     ("cjpublish", "CJ variantini narx bilan e’lon qilish"),
@@ -638,7 +639,7 @@ class Shop:
         if cmd == "/adminhelp":
             self.panel_step=None
             return self.send(self.admin,"⚙️ Admin buyruqlari\n"+"\n".join("/"+name+" — "+description for name,description in ADMIN_COMMANDS)+"\n/photo ID — mahsulotga qo‘shimcha rasm\n/reply ID matn — mijozga javob\n/cjauto qish, /cjauto bahor, /cjauto yoz, /cjauto kuz — mavsumni almashtirish\n/cjauto ai on yoki off — AI ni yoqish yoki o‘chirish\n/cjauto on yoki off — avtomatik importni boshqarish",reply_markup=self.keys((self.button("‹ Orqaga","manage:0"),)))
-        if cmd in ("/cjauto", "/cjtest", "/cjsearch", "/cjimport", "/cjpublish"):
+        if cmd in ("/cjauto", "/cjtest", "/cjsearch", "/cjimport", "/cjpublish", "/cjquote"):
             return cj_import.admin_command(self, cmd, arg, source)
         if cmd == "/reply":
             target, _, body = arg.partition(" ")
