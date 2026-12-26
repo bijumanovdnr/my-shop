@@ -104,10 +104,11 @@ def list_reviews(shop,page=0):
     buttons.append((shop.button('📋 Birgalikda tasdiqlash','manage:17'),))
     buttons.append((shop.button('‹ AI va import','manage:26'),))
     summary=f"Topilgan: {found} · AI baholagan: {scored}\nTavsiya: {len(rows)} · Komplekt: {len(looks)}\nAI navbatida: {pending} · Variant/rad etilgan: {filtered}\nAI limiti: {cj_ai.budget_status(shop,now)}"
+    summary+='\n'+cj_ai.status_line(shop,now)
     if rows:
         summary+=f"\nSahifa {page+1}/{pages} · 40% komplekt / 60% alohida maqsad. Mos variantlar yetarli bo‘lmasa, komplekt majburan tuzilmaydi.\n🧪 Birinchi 3 ta — sinov uchun ustuvor (xarid shart emas). Material dalili va taxminiy tannarx bo‘yicha saralangan. Sifat kafolatlanmagan."
     else:
-        summary+='\nHozir tasdiqlashga tayyor tavsiya yo‘q. Yangi qidiruv yoki keyingi AI limitini kuting.'
+        summary+='\nHozir tasdiqlashga tayyor tavsiya yo‘q. Navbatdagi mahsulotlar server faol bo‘lsa avtomatik baholanadi.'
     return shop.send(shop.admin,'🤖 AI tavsiyalari · '+cj_ai.SEASONS[cj_ai.season(shop)][0]+'\n\n'+summary,reply_markup=shop.keys(*buttons))
 
 def view(shop,ident,page=0):
@@ -244,3 +245,4 @@ def callback(shop,action,ident,extras,source):
             return shop.send(shop.admin,'Bekor qilindi. Mahsulot e’lon qilinmadi. /cjreview')
     except (cj.CJError, OSError, ValueError, KeyError, StopIteration) as exc:
         return shop.send(shop.admin,str(exc) if isinstance(exc,cj.CJError) else 'Ma’lumotni tekshirishda xatolik. Hech narsa e’lon qilinmadi.')
+
