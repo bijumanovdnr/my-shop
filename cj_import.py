@@ -358,6 +358,41 @@ def batch(store, client, now):
              len(collected),sum(collected.values()),len(fresh),reviewed,len(monitored),bool(fx),bool(tariff and fx))
 
 
+def review_queue(store,now,client=None):
+    """Review existing drafts independently of the CJ search schedule."""
+    import cj_ai
+    import cj_approval
+    import cj_safety
+    if store.setting("cj:enabled","on")!="on" or store.setting("cj:ai:enabled","on")!="on":
+        return 0
+    if client is None and not cj_ai.configured(): return 0
+    cj_ai.migrate_retry(store)
+    if int(store.setting("cj:ai:pause","0"))>now or len(cj_ai.used_requests(store,now))>=cj_ai.DAILY_CAP:
+        return 0
+    report=json.loads(store.setting("cj:batch","{}"))
+    if report.get("season")!=cj_ai.season(store) or report.get("audience","men")!=cj_ai.audience(store):
+        return 0
+    candidates=[]
+    for pid in report.get("products",{}):
+        d=json.loads(store.setting("cj:draft:"+pid,"{}"))
+        if not d or d.get("updated",0)<=now-DRAFT_RETENTION or d.get("season")!=cj_ai.season(store) or not cj_ai.matches(d,store):
+            continue
+        if store.setting("cj:rejected:"+pid) or not cj_approval.eligible(store,d):
+            continue
+        if d.get("ai",{}).get("fingerprint")==cj_ai.fingerprint(d): continue
+        candidates.append(d)
+    candidates.sort(key=lambda d:cj_safety.rank(d,report.get("tariff",{}),report.get("fx")))
+    reviewed=cj_ai.review_drafts(store,candidates,now,client)
+    for d in candidates:
+        if d.get("ai",{}).get("fingerprint")==cj_ai.fingerprint(d):
+            # Do not overwrite a concurrent manual draft refresh.
+            current=json.loads(store.setting("cj:draft:"+d["pid"],"{}"))
+            if current and cj_ai.fingerprint(current)==cj_ai.fingerprint(d):
+                current["ai"]=d["ai"]
+                store.set_setting("cj:draft:"+d["pid"],json.dumps(current,ensure_ascii=False))
+    return reviewed
+
+
 def startup_probe(db_url, api=None, admin=None):
     if not os.environ.get("CJ_API_KEY") or not db_url: return
     from storage import Postgres
@@ -402,12 +437,14 @@ def startup_probe(db_url, api=None, admin=None):
         try:
             store=Store()
             previous=store.setting("cj:batch")
-            batch(store,Client(),int(time.time()))
+            try:
+                batch(store,Client(),int(time.time()))
+            except Exception as exc:
+                LOG.warning("CJ search failed: %s",type(exc).__name__)
             current=store.setting("cj:batch")
-            if api and admin and current!=previous:
-                report=json.loads(current or "{}")
-                if report.get("reviewed"):
-                    api.call("sendMessage",chat_id=admin,text=f"🤖 DON WEAR: {report['reviewed']} ta yangi mahsulot AI bahosini oldi. Tavsiyalar bo‘limida ko‘ring. Hech narsa e’lon qilinmadi.",reply_markup={"inline_keyboard":[[{"text":"✨ AI tavsiyalari","callback_data":"manage:14"}]]})
+            reviewed=json.loads(current or "{}").get("reviewed",0) if current!=previous else review_queue(store,int(time.time()))
+            if api and admin and reviewed:
+                api.call("sendMessage",chat_id=admin,text=f"🤖 DON WEAR: {reviewed} ta yangi mahsulot AI bahosini oldi. Tavsiyalar bo‘limida ko‘ring. Hech narsa e’lon qilinmadi.",reply_markup={"inline_keyboard":[[{"text":"✨ AI tavsiyalari","callback_data":"manage:14"}]]})
         except Exception as exc:
             LOG.warning("CJ batch failed: %s", type(exc).__name__)
         finally:
@@ -626,3 +663,4 @@ def admin_command(shop, cmd, arg, source):
             return shop.send(shop.admin,f"Mahsulot #{ident} katalogga qo‘shildi: {shop.money(price)}. Kanal: "+("navbatda" if post=="queued" else "o‘chiq")+".")
     except CJError as exc:
         return shop.send(shop.admin,str(exc))
+
