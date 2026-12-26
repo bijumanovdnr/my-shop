@@ -151,3 +151,51 @@ class AITests(unittest.TestCase):
         self.assertEqual(set(json.loads(self.shop.setting('cj:batch'))['products']),{'P1','P2','P3','P4'})
         self.assertEqual(len(cj_import.search_runs(self.shop,108000)),4)
         self.assertEqual(int(self.shop.setting('cj:next')),186400)
+
+
+    def test_transient_retries_are_bounded_and_counted(self):
+        self.ai.review.side_effect=cj_ai.AITransient('temporary')
+        for now,delay in ((100000,900),(100900,1800),(102700,86400)):
+            self.assertFalse(cj_ai.review_draft(self.shop,self.data,now,self.ai))
+            self.assertEqual(int(self.shop.setting('cj:ai:pause')),now+delay)
+            self.assertFalse(cj_ai.review_draft(self.shop,self.data,now+1,self.ai))
+        self.assertEqual(self.ai.review.call_count,3)
+        self.assertEqual(cj_ai.budget_status(self.shop,102700),'3/8 so‘rov (24 soat)')
+        self.assertEqual(self.shop.setting('cj:ai:kind'),'hold')
+
+    def test_legacy_pause_and_independent_queue_recovery(self):
+        now=100000
+        d={**self.data,'season':'winter','audience':'men','updated':now-3600}
+        cj_import.save_draft(self.shop,d)
+        self.shop.set_setting('cj:batch',json.dumps({'season':'winter','audience':'men','products':{'P1':1},'fx':'12500'}))
+        self.shop.set_setting('cj:next',now+21600)
+        self.shop.set_setting('cj:ai:status','Gemini javobi olinmadi')
+        self.shop.set_setting('cj:ai:pause',now-3600+86400)
+        self.shop.set_setting('cj:ai:requests',json.dumps([now-3600]))
+        self.assertEqual(cj_import.review_queue(self.shop,now,self.ai),1)
+        self.assertEqual(json.loads(self.shop.setting('cj:draft:P1'))['ai']['score'],94)
+        self.assertEqual(cj_ai.budget_status(self.shop,now),'2/8 so‘rov (24 soat)')
+        self.assertEqual(self.shop.setting('cj:next'),str(now+21600))
+        self.assertEqual(cj_import.review_queue(self.shop,now+900,self.ai),0)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM products').fetchone()[0],0)
+        self.ai.review.assert_called_once()
+
+    def test_legacy_real_quota_not_migrated(self):
+        self.shop.set_setting('cj:ai:status','Gemini to‘lov yoki so‘rov limitiga yetildi')
+        self.shop.set_setting('cj:ai:pause',180000)
+        cj_ai.migrate_retry(self.shop)
+        self.assertEqual(self.shop.setting('cj:ai:pause'),'180000')
+
+    def test_transport_errors_keep_secret_out(self):
+        from urllib.error import HTTPError, URLError
+        client=cj_ai.Client('dummy-key')
+        client.opener=Mock()
+        for code,cls in ((429,cj_ai.AILimit),(503,cj_ai.AITransient),(403,cj_ai.AIError)):
+            client.opener.open.side_effect=HTTPError('secret-url',code,'secret-body',{},None)
+            with self.assertRaises(cls) as exc:
+                client.generate({})
+            self.assertNotIn('secret',str(exc.exception))
+        client.opener.open.side_effect=URLError('secret-url')
+        with self.assertRaises(cj_ai.AITransient) as exc:
+            client.generate({})
+        self.assertNotIn('secret',str(exc.exception))
