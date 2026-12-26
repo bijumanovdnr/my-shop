@@ -100,3 +100,11 @@ Admin → AI va import → CJ nazorati. Import yoqilgan va server faol bo‘lgan
 - Mijoz tasdiqlangan buyurtma xabarida Telefon va manzil tugmasini bosadi. Telefon va to‘liq manzil ketma-ket kiritiladi. Savatdagi ochiq buyurtmalarga birdek saqlanadi; boshqa mijozga ko‘rinmaydi.
 - Admin → Buyurtmalar → buyurtmani ochish → to‘lov holatini faqat pulni haqiqatda olganda/qaytarganda belgilang. Bot to‘lov olmaydi, o‘tkazmaydi, qaytarmaydi. CJ buyurtma raqamini kiritishdan oldin to‘lov tasdiqlangan va yetkazish ma’lumoti olingan bo‘lishi kerak. Xitoy ombori ham qo‘lda tekshiriladi.
 - CI sinovlari soxta Telegram/CJ orqali katalog, kanal posti, buyurtma, manzil, to‘lov, bekor qilish va webhookni sinaydi; haqiqiy post, to‘lov va CJ xaridi faqat egasi nazorati bilan.
+
+### Ehtiyotkor tannarx va bepul sinov saralashi
+
+AI tarif/limitini oshirmasdan mavjud CJ tafsilotlaridagi material va tavsifni ham hisobga oladi; ko‘proq dalil va arzonroq zaxirali tannarx ustuvor. Tavsiyalar ichida dastlabki 3 ta sinov nomzodi 🧪 belgilanadi. Bu fizik sifatni yoki savdoni kafolatlamaydi, buyurtma avtomatik qilinmaydi.
+
+Yangi CJ e’lonlari: katta ma’lum katalog og‘irligi, +30% yoki +100 g (kattasi), 100 g gacha yuqoriga yaxlitlash; CJ xarid narxiga +10%, Xitoy ichki yetkazishga +25% yoki +$1 (kattasi), kargoga +10% (DTD $9.49/kg bo‘lsa ehtiyotkor $13/kg), kursga +5%, 10 ming so‘m qo‘shimcha zaxira. Zaxirali tannarxdan ustama kamida 15% yoki 10 ming so‘m; to‘plam chegirmasi ham zarar chegarasidan o‘tmasa ruxsat. Bu taxmin, bojxona, haqiqiy hajmiy vazn va mahalliy yetkazish narxlarini aniq tasdiqlash talab etiladi. Oldingi e’lonlar avtomatik qimmatlashmaydi; mavjud nazorat so‘rovi ularning xavfli narxini vaqtincha yopishi mumkin.
+
+Buyurtmalar → buyurtma → Xarid oldi jami xarajat: haqiqiy checkout, yuqori taxminiy yuk vazni, barcha to‘lov/bojxona/yetkazish xarajatlarini **barcha dona uchun** so‘mda kiriting. 30 daqiqa amal qiladi; kamida 15% yoki har dona uchun 10 ming so‘m zaxirali foyda qolmasa CJ buyurtmasini qabul qilish va to‘langan deb belgilash bloklanadi. Xarid faqat mijoz to‘lovi va yetkazish ma’lumoti tasdiqidan keyin admin tomonidan qo‘lda qilinadi. Hech qanday xarid yoki to‘lov avtomatik yuborilmaydi. 

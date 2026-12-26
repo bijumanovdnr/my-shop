@@ -14,6 +14,10 @@ def prompt(shop,row,target):
     oid=row["id"]
     if target not in NEXT.get(row["payment"],set()):
         return shop.send(shop.admin,"Bu to‘lov holatiga o‘tib bo‘lmaydi.")
+    if target=="paid":
+        from fulfillment import quote_ok
+        if not quote_ok(shop,row):
+            return shop.send(shop.admin,"⛔ Avval buyurtma oynasida xarid oldi xarajatini tekshiring. Mijozdan pul so‘ramang.")
     message={"paid":"Pulni haqiqatan olganingizni tasdiqlang.",
              "refunded":"Pulni haqiqatan mijozga qaytarib bo‘lganingizni tasdiqlang.",
              "pending":"Avvalgi to‘langan belgisini xato kiritgan bo‘lsangiz, bekor qiling. Bu pulni qaytarmaydi."}[target]
@@ -24,6 +28,11 @@ def change(shop,row,target):
     old=row["payment"]
     if target not in NEXT.get(old,set()):
         return False
+    if target=="paid":
+        from fulfillment import quote_ok
+        if not quote_ok(shop,row):
+            shop.send(shop.admin,"⛔ Xarajat tekshiruvi eskirgan yoki xavfli. To‘lov belgilanmadi.")
+            return False
     with shop.db:
         updated=shop.db.execute("UPDATE orders SET payment=?,payment_at=? WHERE id=? AND payment=?",(target,int(time.time()),row["id"],old))
         if updated.rowcount!=1: return False

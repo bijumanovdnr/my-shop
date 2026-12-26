@@ -161,15 +161,16 @@ class Client:
         status=data.get("status")
         if type(status) in (int,str) and str(status).isdigit() and str(status)!="3":
             raise CJUnavailable("not_listed")
-        result = {"pid":pid,"title":text(data.get("productNameEn"),160),"sku":text(data.get("productSku"),100),"variants":[]}
+        from cj_safety import evidence
+        result = {"pid":pid,"title":text(data.get("productNameEn"),160),"sku":text(data.get("productSku"),100),"variants":[], "evidence":evidence(data)}
         for v in data.get("variants") or []:
             if not isinstance(v,dict) or not PID.fullmatch(str(v.get("vid",""))):
                 continue
             try:
                 cost=number(v.get("variantSellPrice"))
-                grams=number(v.get("packingWeight") or v.get("variantWeight") or data.get("packingWeight"))
+                grams=max(number(w) for w in (v.get("packingWeight"),v.get("variantWeight"),data.get("packingWeight"),data.get("packWeight")) if w is not None and w!="")
                 if not cost or not grams: continue
-            except CJError: continue
+            except (CJError,ValueError): continue
             photo=v.get("variantImage") or data.get("bigImage") or ""
             result["variants"].append({"vid":str(v["vid"]),"option":text(v.get("variantKey") or v.get("variantNameEn"),100),
                 "usd":str(cost),"grams":str(grams),"photo":photo if valid_photo(photo) else ""})
@@ -199,7 +200,7 @@ class Client:
             cn=[r for r in v["inventories"] if isinstance(r,dict) and r.get("countryCode")=="CN"] if isinstance(v.get("inventories"),list) else []
             zero=bool(cn) and all(type(r.get("totalInventory")) is int and r["totalInventory"]==0 for r in cn)
             result[str(v["vid"])]={"usd":decimal(v.get("variantSellPrice")),
-                "grams":decimal(v.get("packingWeight") or v.get("variantWeight") or data.get("packingWeight")),
+                "grams":decimal(max((number(w) for w in (v.get("packingWeight"),v.get("variantWeight"),data.get("packingWeight"),data.get("packWeight")) if w is not None and w!=""),default=0)),
                 "option":text(v.get("variantKey") or v.get("variantNameEn"),100),"cn_zero":zero}
         return {"availability":"found","variants":result}
 
@@ -286,7 +287,8 @@ def batch(store, client, now):
     import cj_ai
     import cj_approval
     import cj_watch
-    monitored=cj_watch.run(store,client,now,min(cj_watch.MAX_WATCH,MAX_DETAILS))
+    import cj_safety
+    monitored=cj_watch.run(store,client,now,min(cj_watch.MAX_WATCH,MAX_DETAILS),fx=fx)
     selected=cj_ai.season(store)
     audience=cj_ai.audience(store)
     terms=cj_ai.search_terms(store,selected,now)
@@ -318,7 +320,7 @@ def batch(store, client, now):
             data.update(season=selected,audience=group,updated=now,exchange=fx)
             if tariff and fx:
                 for v in data["variants"]:
-                    try: v["estimate"]=price_usz(v["usd"],v["grams"],tariff["domestic"],tariff["cargo"],fx,tariff["margin"])
+                    try: v["estimate"]=cj_safety.sale_price(v,tariff,fx)
                     except (CJError,KeyError): continue
             fresh[pid]=data
     if cj_ai.season(store)!=selected or cj_ai.audience(store)!=audience:
@@ -336,6 +338,7 @@ def batch(store, client, now):
         raise CJError("CJ kiyim qidiruvida natija yo‘q.")
     # Avoid wasting a limited AI call on rejected products or variants with no exact size/color/photo.
     candidates=[d for d in drafts.values() if not store.setting("cj:rejected:"+d["pid"]) and cj_approval.eligible(store,d)]
+    candidates.sort(key=lambda d:cj_safety.rank(d,tariff,fx))
     reviewed=cj_ai.review_drafts(store,candidates,now)
     for d in fresh.values():
         # Preserve compatible cached review even when AI is off or a limit was reached.
@@ -535,7 +538,7 @@ def auto_settings(shop,arg,compact=False):
             config=json.loads(shop.setting("cj:tariff","{}"))
             if config and report.get("fx"):
                 for v in variants:
-                    try: prices.append(price_usz(v["usd"],v["grams"],config["domestic"],config["cargo"],report["fx"],config["margin"]))
+                    try: prices.append(__import__("cj_safety").sale_price(v,config,report["fx"]))
                     except (CJError,KeyError): continue
             ai=data.get("ai",{})
             if shop.setting("cj:rejected:"+pid) or data.get("season")!=selected or not cj_ai.matches(data,shop) or not ai or ai.get("score",0)<70 or ai.get("fingerprint")!=cj_ai.fingerprint(data):
@@ -555,7 +558,7 @@ def draft_message(data):
     ai=data.get("ai")
     review=(f"\n🤖 {ai['score']}/100 · {ai['title']}\n{ai['description']}\n{ai['reason']}\n"+("Rasm tahlil qilingan." if ai["visual"] else "Faqat matn tahlil qilingan.")) if ai else ""
     return ("CJ xomaki mahsulot (mijozga ko‘rinmaydi)\n"+data["title"]+review+"\nPID: "+data["pid"]+"\n"+"\n".join(rows)
-            +"\n\nE’lon qilishdan oldin Tujjor tarifi va ombor qabulini tasdiqlang. /cjpublish")
+            +"\n\nE’lon qilishdan oldin DTD tarifi va ombor qabulini tasdiqlang. /cjpublish")
 
 def admin_command(shop, cmd, arg, source):
     client=getattr(shop,"_cj",None)
@@ -583,7 +586,7 @@ def admin_command(shop, cmd, arg, source):
         if cmd=="/cjpublish":
             parts=[x.strip() for x in arg.split("|")]
             if len(parts)!=10:
-                return shop.send(shop.admin,"/cjpublish PID | VID | O‘zbekcha nom | toifa | o‘lcham | rang | USD kursi | Tujjor $/kg | Xitoy ichki $ | foyda %\nFaqat tasdiqlangan tariflar bilan.")
+                return shop.send(shop.admin,"/cjpublish PID | VID | O‘zbekcha nom | toifa | o‘lcham | rang | USD kursi | DTD $/kg | Xitoy ichki $ | foyda %\nFaqat tasdiqlangan tariflar bilan.")
             pid,vid,title,category,size,color,fx,cargo,domestic,margin=parts
             if not PID.fullmatch(pid) or not PID.fullmatch(vid) or not 1<=len(title)<=85 or category not in CATEGORIES or not 1<=len(size)<=30 or not 1<=len(color)<=30:
                 raise CJError("ID, nom, toifa, o‘lcham va rangni tekshiring.")
@@ -599,7 +602,7 @@ def admin_command(shop, cmd, arg, source):
             exact=cj_approval.options(variant,data["title"])
             if exact != (category,size.upper(),color):
                 raise CJError("CJ variantining aniq rangi va o‘lchami mos emas.")
-            price=price_usz(variant["usd"],variant["grams"],domestic,cargo,fx,margin)
+            price=__import__("cj_safety").sale_price(variant,config,fx)
             photo=None
             if variant["photo"]:
                 response=shop.api.call("sendPhoto",chat_id=shop.admin,photo=variant["photo"],caption="CJ rasmi · "+title)

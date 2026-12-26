@@ -53,7 +53,7 @@ def menu(shop, section=0):
             if not tariff: desc += "\nXitoy ichki xarajat: tasdiqlanmagan. " + shop.setting("cj:cargo:sample")
         desc += "\nOmbor: " + ("tasdiqlangan" if warehouse else "tasdiqlanmagan")
         desc += "\nXitoy ombor manzili: " + ("saqlangan" if shop.setting("cj:warehouse:address") else "kiritilmagan")
-        desc += "\n\nFaqat qoralama saralanadi. Siz tasdiqlamaguncha e’lon qilinmaydi."
+        desc += "\n\nFaqat qoralama saralanadi. 🧪 Dastlabki 3 tavsiya sinov uchun. Narxlar zaxira bilan; xariddan avval haqiqiy xarajat tekshiriladi. Siz tasdiqlamaguncha e’lon qilinmaydi."
         rows = [(key("✨ AI tavsiyalari", 14), key("📋 Guruh", 17)),
                 (key("🔎 Yangi qidiruv", 44), key("🔔 CJ nazorati", 45)),
                 (key("🗓 Mavsum tanlash", 8), key("👥 Auditoriya", 18)),
@@ -95,7 +95,7 @@ def item(shop, action, ident, extras, source, STATUSES, NEXT):
     if action in ("aprods","aorders"):
         if extras: return
         return listing(shop, action=="aorders", ident)
-    if action in ("aorder","astatus","acost","acjref","acjtrack","apay","apayok"):
+    if action in ("aorder","astatus","acost","acjref","acjtrack","acjcost","apay","apayok"):
         row = shop.db.execute("SELECT * FROM orders WHERE id=?", (ident,)).fetchone()
         if not row: return shop.send(shop.admin, "Buyurtma topilmadi.")
         if action in ("apay","apayok"):
@@ -113,6 +113,7 @@ def item(shop, action, ident, extras, source, STATUSES, NEXT):
             shop.panel_step=("cost", ident)
             return shop.send(shop.admin, "Buyurtmaning barcha donalari uchun jami haqiqiy xarajatni so‘mda yozing.", reply_markup=shop.keys((shop.button("‹ Bekor qilish",f"aorder:{ident}"),)))
         if extras: return
+        if action=="acjcost": return fulfillment.quote_prompt(shop,row)
         if action in ("acjref","acjtrack"):
             return fulfillment.prompt(shop,row,action)
         return fulfillment.card(shop,row,STATUSES,NEXT)
@@ -121,7 +122,7 @@ def item(shop, action, ident, extras, source, STATUSES, NEXT):
     if action=="aprod":
         rows=[]
         if row["paused"]:
-            rows.append((shop.button("▶️ Qayta ochish",f"aresume:{ident}"),))
+            rows.append((shop.button("▶️ Qayta ochish",f"aresume:{ident}"),shop.button("💰 Narx",f"aprice:{ident}")))
         else:
             rows.extend([(shop.button("💰 Narx",f"aprice:{ident}"),shop.button("🏷 Chegirma",f"asale:{ident}")),
                          (shop.button("📷 Rasm qo‘shish",f"aphoto:{ident}"),shop.button("Yashirish",f"ahide:{ident}"))])

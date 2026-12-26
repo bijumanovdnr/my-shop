@@ -48,7 +48,7 @@ class CJTests(unittest.TestCase):
                 self.shop.admin_command("/cjpublish","P1 | V1 | Qora hudi | ustki | M | Qora | 12500 | 8 | 2 | 25",{},99)
         rows=self.db.execute("SELECT * FROM products").fetchall()
         self.assertEqual(len(rows),1)
-        self.assertEqual(rows[0]["price"],250000)
+        self.assertEqual(rows[0]["price"],344000)
         self.assertEqual(rows[0]["post"],"off")
         self.assertEqual(self.shop.setting("cj:published:V1"),str(rows[0]["id"]))
     def test_batch(self):
@@ -60,6 +60,6 @@ class CJTests(unittest.TestCase):
             batch(self.shop,self.client,100000)
             batch(self.shop,self.client,100001)
             self.assertEqual(request.call_count,2)
-        self.assertIn('250000',self.shop.setting("cj:draft:P1"))
+        self.assertIn('344000',self.shop.setting("cj:draft:P1"))
         self.assertEqual(self.db.execute("SELECT count(*) FROM products").fetchone()[0],0)
         self.assertEqual(self.api.actions,[])

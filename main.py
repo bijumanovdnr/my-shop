@@ -277,6 +277,8 @@ class Shop:
         if description:
             text += "\n\n"+description
         bundle=self.setting("cj:bundle:"+str(p["id"]))
+        if bundle or self.setting("cj:product:"+str(p["id"])):
+            text += "\n\nOldindan buyurtma: mavjudlik va yakuniy xarajat tasdiqlanguncha to‘lov qilmang."
         if bundle:
             info=json.loads(bundle)
             text += "\n\nDonalab e’lon narxi: "+self.money(info["single_total"])+"\nTo‘plam chegirmasi: 5%"
@@ -375,7 +377,7 @@ class Shop:
         if action in ("awcat","awskip","awconfirm"):
             if uid != self.admin: return
             return admin_ui.wizard_callback(self,action,int(value),extras,update["update_id"])
-        if action.startswith("a") and action in ("aprods","aorders","aprod","aorder","astatus","acost","aprice","asale","aphoto","ahide","ahideok","acjref","acjtrack","apay","apayok","aresume","aresumeok"):
+        if action.startswith("a") and action in ("aprods","aorders","aprod","aorder","astatus","acost","aprice","asale","aphoto","ahide","ahideok","acjref","acjtrack","acjcost","apay","apayok","aresume","aresumeok"):
             if uid != self.admin: return
             self.panel_step = None
             self.add_wizard = None
@@ -575,7 +577,7 @@ class Shop:
             return self.send(self.admin,"/reply TelegramID javob")
         if cmd in ("/price","/sale"):
             match = re.fullmatch(r"([1-9][0-9]{0,17}) ([1-9][0-9]{0,8})",arg)
-            row = self.product(int(match[1])) if match else None
+            row = self.db.execute("SELECT * FROM products WHERE id=? AND active=1",(int(match[1]),)).fetchone() if match else None
             if not row:
                 return self.send(self.admin,cmd+" mahsulotID yangi_narx")
             bundle=self.setting("cj:bundle-member:"+str(row["id"]))
@@ -583,6 +585,13 @@ class Shop:
                 return self.send(self.admin,"To‘plam narxi va 5% chegirmasi bog‘langan. Avval to‘plamni yashiring: /hide "+(bundle or str(row["id"])))
             if cmd=="/sale" and int(match[2])>=row["price"]:
                 return self.send(self.admin,"Chegirma narxi joriy narxdan past bo‘lishi kerak.")
+            try:
+                import cj_safety
+                minimum=cj_safety.minimum_for_product(self,row["id"])
+                if int(match[2])<minimum:
+                    return self.send(self.admin,"⛔ Narx xavfsiz chegaradan past. Eng kam: "+self.money(minimum))
+            except (cj_import.CJError, KeyError, ValueError):
+                return self.send(self.admin,"CJ xarajati noaniq. Narx o‘zgartirilmadi.")
             if row["post_id"]:
                 if not self.sync:
                     return self.send(self.admin,"Kanalga ulanishni tekshiring.")
@@ -710,6 +719,8 @@ class Shop:
             row = self.db.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
             if not row or status not in NEXT[row["status"]]:
                 return self.send(self.admin, "Buyurtma topilmadi yoki bu holatga o‘tib bo‘lmaydi.")
+            if status=="qabul" and not fulfillment.quote_ok(self,row):
+                return self.send(self.admin,"⛔ Avval buyurtma oynasida «Xarid oldi jami xarajat»ni kiriting. Zaxirali foyda tekshirilmaguncha qabul qilinmaydi.")
             with self.db:
                 self.db.execute("UPDATE orders SET status=?,completed=? WHERE id=?", (status,int(time.time()) if status=="yetkazildi" else 0,oid))
             try:
@@ -785,6 +796,7 @@ class Shop:
                 if isinstance(step,tuple):
                     action,ident=step
                     if action=="wizard": return admin_ui.wizard_input(self,ident,body,msg)
+                    if action=="cjcost": return fulfillment.save_quote(self,ident,body,STATUSES,NEXT)
                     if action in ("cjref","cjtrack"): return fulfillment.input_reference(self,ident,action,body,STATUSES,NEXT)
                     if action=="cost":
                         customer_profile.set_cost(self,str(ident)+" "+body)

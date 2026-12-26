@@ -5,6 +5,7 @@ from decimal import Decimal
 import cj_ai
 import cj_import as cj
 import cj_approval as ap
+import cj_safety as safety
 
 NEUTRAL={'Qora','Oq','Bej','Jigarrang','Qahvarang','Kulrang','To‘q kulrang','Och kulrang','To‘q ko‘k','Krem','Tuya rang','Sutrang'}
 TYPES=('ustki','pastki','oyoq')
@@ -43,10 +44,11 @@ def prices(items,config,fx):
     costs=Decimal(0); singles=[]
     for item in items:
         v=item['variant']
-        singles.append(cj.price_usz(v['usd'],v['grams'],config['domestic'],config['cargo'],fx,config['margin']))
-        costs+=(cj.number(v['usd'])+cj.number(config['domestic'])+cj.number(v['grams'])/1000*cj.number(config['cargo']))*cj.number(fx)
+        calc=safety.safe_quote(v,config,fx)
+        singles.append(calc['sale'])
+        costs+=calc['high']
     total=sum(singles); discount=total*95//100
-    if discount<=costs or discount>999999999 or total>999999999:
+    if discount<costs+max(costs*Decimal('0.10'),Decimal(30000)) or discount>999999999 or total>999999999:
         raise cj.CJError('5% chegirma tannarxni qoplamaydi yoki narx chegaradan oshdi. Ustamani oshiring va qayta tekshiring.')
     return singles,total,discount
 

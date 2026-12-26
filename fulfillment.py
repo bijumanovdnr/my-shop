@@ -4,6 +4,7 @@ import re
 import time
 import cj_import as cj
 import payments
+import cj_safety as safety
 
 CJ_HOME = "https://cjdropshipping.com/"
 OPEN = ("yangi", "qabul", "yolda", "tayyor")
@@ -63,6 +64,38 @@ def order_source(shop,row):
     return source(shop,row["product"],row["size"],row["color"])
 
 
+def requires_quote(shop,row):
+    return bool(order_source(shop,row) or shop.setting(f"cj:product:{row['product']}") or shop.setting(f"cj:bundle:{row['product']}"))
+
+def quote_ok(shop,row,now=None):
+    if not requires_quote(shop,row): return True
+    now=int(time.time()) if now is None else now
+    q=obj(shop,f"fulfill:quote:{row['id']}")
+    cost=q.get("cost")
+    total=row["price"]*row["quantity"]
+    return (type(cost) is int and cost>0 and q.get("total")==total
+            and type(q.get("at")) is int and 0<=now-q["at"]<=safety.QUOTE_TTL
+            and total-cost>=max(10000*row["quantity"], (cost*15+99)//100))
+
+def quote_prompt(shop,row):
+    if row["status"] not in ("yangi","qabul") or not requires_quote(shop,row):
+        return shop.send(shop.admin,"Bu buyurtmada yangi CJ xarajat tekshiruvi mavjud emas.")
+    shop.panel_step=("cjcost",row["id"])
+    return shop.send(shop.admin,"CJ checkout, aniq rang/o‘lcham/zaxira, Xitoy ichki yetkazish, DTD qadoqlangan vazn (yuqori taxmin), kurs, konvertatsiya, bojxona va mijozgacha yetkazish: BARCHA donalar uchun ehtiyotkor jami xarajatni so‘mda kiriting. 30 daqiqa amal qiladi. Hozircha pul to‘lamang.")
+
+def save_quote(shop,oid,body,statuses,next_states):
+    row=shop.db.execute("SELECT * FROM orders WHERE id=?",(oid,)).fetchone()
+    if not row or row["status"] not in ("yangi","qabul") or not requires_quote(shop,row):
+        return shop.send(shop.admin,"Buyurtma tekshiruvi mavjud emas.")
+    if not re.fullmatch(r"[1-9][0-9]{0,11}",body):
+        shop.panel_step=("cjcost",oid)
+        return shop.send(shop.admin,"Jami ehtiyotkor xarajatni so‘mda musbat raqam bilan kiriting.")
+    cost=int(body); total=row["price"]*row["quantity"]
+    shop.set_setting(f"fulfill:quote:{oid}",json.dumps({"cost":cost,"total":total,"at":int(time.time())}))
+    if not quote_ok(shop,row):
+        shop.send(shop.admin,"⛔ Zarar yoki foyda juda kam. Qabul qilmang, pul so‘ramang. Mijoz bilan yangi narxga kelishing yoki buyurtmani bekor qiling.")
+    return card(shop,row,statuses,next_states)
+
 def product_url(item):
     # CJ public product pages include the actual product ID, numeric or UUID.
     pid=item.get("pid","")
@@ -107,6 +140,11 @@ def card(shop,row,statuses,next_states):
     rows.extend(payments.options(shop,row))
     if items:
         lines.append("\n🇨🇳 CJ mahsulotlari · saqlangan aniq variantlar")
+        if row["status"] in ("yangi","qabul"):
+            q=obj(shop,f"fulfill:quote:{oid}")
+            lines.append("🛡 Xarid oldi tekshiruvi: "+("✅ o‘tgan (30 daqiqa)" if quote_ok(shop,row) else "⛔ tekshirilmagan, eskirgan yoki foyda yetarli emas"))
+            if q.get("cost"): lines.append("Zaxirali xarajat: "+shop.money(q["cost"])+" · qoldiq: "+shop.money(total-q["cost"]))
+            rows.append((shop.button("🛡 Xarid oldi jami xarajat",f"acjcost:{oid}"),))
         for i,item in enumerate(items,1):
             lines.extend([f"{i}. {item.get('name') or 'CJ mahsuloti'} · ×{row['quantity']}",
                           f"Variant: {item['option']} · saqlangan narx: {item.get('usd') or '—'} USD",
@@ -144,8 +182,8 @@ def prompt(shop, row, action):
     if row["status"] not in OPEN or row["status"]=="yangi" or not order_source(shop,row):
         return shop.send(shop.admin,"Avval buyurtmani qabul qiling va CJ manbasini tekshiring.")
     oid=row["id"]
-    if action=="acjref" and (row["payment"]!="paid" or not shop.setting(f"fulfill:delivery:{oid}")):
-        return shop.send(shop.admin,"Avval mijoz to‘lovini tasdiqlang va yetkazish ma’lumotini oling.",reply_markup=shop.keys((shop.button("‹ Buyurtma",f"aorder:{oid}"),)))
+    if action=="acjref" and (row["payment"]!="paid" or not shop.setting(f"fulfill:delivery:{oid}") or (not state(shop,oid).get("order_ref") and not quote_ok(shop,row))):
+        return shop.send(shop.admin,"Avval xarid oldi xarajatini tekshiring, mijoz to‘lovini tasdiqlang va yetkazish ma’lumotini oling.",reply_markup=shop.keys((shop.button("‹ Buyurtma",f"aorder:{oid}"),)))
     if action=="acjtrack" and not state(shop,oid).get("order_ref"):
         return shop.send(shop.admin,"Avval CJ buyurtma raqamini kiriting.")
     mode="cjref" if action=="acjref" else "cjtrack"
@@ -160,8 +198,8 @@ def input_reference(shop,oid,mode,body,statuses,next_states):
     if not row or row["status"] not in OPEN or row["status"]=="yangi" or not order_source(shop,row):
         return shop.send(shop.admin,"Bu buyurtmani hozir tahrirlab bo‘lmaydi.")
     data=state(shop,oid)
-    if mode=="cjref" and (row["payment"]!="paid" or not shop.setting(f"fulfill:delivery:{oid}")):
-        return shop.send(shop.admin,"Avval mijoz to‘lovini tasdiqlang va yetkazish ma’lumotini oling.")
+    if mode=="cjref" and (row["payment"]!="paid" or not shop.setting(f"fulfill:delivery:{oid}") or (not data.get("order_ref") and not quote_ok(shop,row))):
+        return shop.send(shop.admin,"Avval xarid oldi xarajatini tekshiring, mijoz to‘lovini tasdiqlang va yetkazish ma’lumotini oling.")
     if mode=="cjtrack" and not data.get("order_ref"):
         return shop.send(shop.admin,"Avval CJ buyurtma raqamini kiriting.")
     if len(body)>240 or not REFERENCE.fullmatch(body):

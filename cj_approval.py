@@ -5,6 +5,7 @@ import secrets
 import time
 import cj_ai
 import cj_import as cj
+import cj_safety as safety
 
 COLORS={'black':'Qora','white':'Oq','beige':'Bej','brown':'Jigarrang','coffee':'Qahvarang','gray':'Kulrang','grey':'Kulrang','dark gray':'To‘q kulrang','dark grey':'To‘q kulrang','light gray':'Och kulrang','navy':'To‘q ko‘k','navy blue':'To‘q ko‘k','blue':'Ko‘k','green':'Yashil','khaki':'Xaki','cream':'Krem','apricot':'O‘rik rang','red':'Qizil','burgundy':'Bordo','pink':'Pushti','yellow':'Sariq','camel':'Tuya rang','off white':'Sutrang','ivory':'Sutrang','black color':'Qora'}
 TTL=1800
@@ -81,7 +82,8 @@ def list_reviews(shop,page=0):
             try: d=candidate(shop,pid)
             except cj.CJError: continue
             rows.append(d)
-    rows.sort(key=lambda d:(-d['ai']['score'],str(d['pid'])))
+    config=json.loads(shop.setting('cj:tariff','{}'))
+    rows.sort(key=lambda d:safety.rank(d,config,report.get('fx')))
     pages=max(1,(len(rows)+5)//6)
     page=max(0,min(page,pages-1))
     buttons=[]
@@ -91,9 +93,9 @@ def list_reviews(shop,page=0):
         for n,look in enumerate(looks,1):
             t=token(shop,{'kind':'look','items':look})
             buttons.append((shop.button('✨ Obraz '+str(n)+' · '+('Erkaklar' if look[0]['audience']=='men' else 'Ayollar')+' · '+look[0]['size']+'/'+look[2]['size'],f'cjlook:{t}'),))
-    for d in rows[page*6:page*6+6]:
+    for i,d in enumerate(rows[page*6:page*6+6],page*6):
         t=token(shop,{'kind':'product','pid':d['pid'],'fingerprint':d['ai']['fingerprint']})
-        buttons.append((shop.button(f"{d['ai']['score']}/100 · {d['ai']['title'][:40]}",f'cjview:{t}'),))
+        buttons.append((shop.button(f"{'🧪 ' if i<3 else ''}{d['ai']['score']}/100 · {d['ai']['title'][:36]}",f'cjview:{t}'),))
     nav=[]
     if page: nav.append(shop.button('‹ Oldingi',f'cjlist:{page-1}'))
     if page+1<pages: nav.append(shop.button('Keyingi ›',f'cjlist:{page+1}'))
@@ -103,7 +105,7 @@ def list_reviews(shop,page=0):
     buttons.append((shop.button('‹ AI va import','manage:26'),))
     summary=f"Topilgan: {found} · AI baholagan: {scored}\nTavsiya: {len(rows)} · Komplekt: {len(looks)}\nAI navbatida: {pending} · Variant/rad etilgan: {filtered}\nAI limiti: {cj_ai.budget_status(shop,now)}"
     if rows:
-        summary+=f"\nSahifa {page+1}/{pages} · 40% komplekt / 60% alohida maqsad. Mos variantlar yetarli bo‘lmasa, komplekt majburan tuzilmaydi.\nMahsulotni tanlang, rang va o‘lchamni tekshiring."
+        summary+=f"\nSahifa {page+1}/{pages} · 40% komplekt / 60% alohida maqsad. Mos variantlar yetarli bo‘lmasa, komplekt majburan tuzilmaydi.\n🧪 Birinchi 3 ta — sinov uchun ustuvor (xarid shart emas). Material dalili va taxminiy tannarx bo‘yicha saralangan. Sifat kafolatlanmagan."
     else:
         summary+='\nHozir tasdiqlashga tayyor tavsiya yo‘q. Yangi qidiruv yoki keyingi AI limitini kuting.'
     return shop.send(shop.admin,'🤖 AI tavsiyalari · '+cj_ai.SEASONS[cj_ai.season(shop)][0]+'\n\n'+summary,reply_markup=shop.keys(*buttons))
@@ -126,7 +128,7 @@ def view(shop,ident,page=0):
     if nav: rows.append(tuple(nav))
     rows.append((shop.button('❌ Rad etish',f'cjreject:{ident}'),shop.button('‹ Tavsiyalar','manage:14')))
     evidence="AI rasm va katalog matnini baholadi." if d['ai'].get('visual') else "AI faqat katalog matnini baholadi; rasmni o‘zingiz tekshiring."
-    caption=f"{d['ai']['title']} · {d['ai']['score']}/100\n{d['ai']['description']}\n{d['ai']['reason']}\n{evidence}\n\nVariant tanlang. Narx keyingi oynada hisoblanadi."
+    caption=f"{d['ai']['title']} · {d['ai']['score']}/100\n{d['ai']['description']}\n{d['ai']['reason']}\n{evidence}\nSifat: faqat katalog dalili ({safety.evidence_rank(d)}/2 belgi); real namuna hali sinalmagan.\n\nVariant tanlang. Narx keyingi oynada hisoblanadi."
     return shop.api.call('sendPhoto',chat_id=shop.admin,photo=vs[start]['photo'],caption=caption[:1000],reply_markup=shop.keys(*rows))
 
 def tariff(shop):
@@ -146,13 +148,12 @@ def quote(shop,ident,client):
     chosen=options(v,fresh['title'])
     if not chosen: raise cj.CJError('Rang va o‘lchamni aniq ajratib bo‘lmadi.')
     cat,size,color=chosen
-    fx=cj.usd_rate(); price=cj.price_usz(v['usd'],v['grams'],config['domestic'],config['cargo'],fx,config['margin'])
-    costs=(cj.number(v['usd'])+cj.number(config['domestic'])+cj.number(v['grams'])/1000*cj.number(config['cargo']))*cj.number(fx)
+    fx=cj.usd_rate(); calc=safety.safe_quote(v,config,fx); price=calc['sale']
     title=f"{d['ai']['title'][:58]} · {color} {size}"
-    result=shop.api.call('sendPhoto',chat_id=shop.admin,photo=v['photo'],caption=f"🧾 E’lon oldidan tekshirish\n{title}\n{d['ai']['description']}\nTannarx: {shop.money(int(costs))}\nKargo: ${config['cargo']}/kg · {v['grams']} g\nXitoy ichki: ${config['domestic']}\nUstama: {config['margin']}%\nSotuv narxi: {shop.money(price)}\nMijozga mavjudligi va muddat tasdiqlanishi aytiladi."[:1000])
+    result=shop.api.call('sendPhoto',chat_id=shop.admin,photo=v['photo'],caption=f"🧾 E’lon oldidan tekshirish\n{title}\n{d['ai']['description']}\nOddiy tannarx: {shop.money(calc['normal'])}\nZaxirali tannarx: {shop.money(calc['high'])}\nVazn: {v['grams']} → {calc['billable']} g · kargo zaxira ${calc['cargo']}/kg\nXitoy ichki zaxira: ${calc['domestic']}\nSotuv narxi: {shop.money(price)}\nTaxminiy zaxirali foyda: {shop.money(calc['profit'])}\nAniq xarajat xariddan oldin tasdiqlanadi.\nMijozga mavjudligi va muddat tasdiqlanishi aytiladi."[:1000])
     photos=result.get('photo') or []
     if not photos or not photos[-1].get('file_id'): raise cj.CJError('Rasm saqlanmadi. E’lon berilmadi.')
-    t=token(shop,{'kind':'quote','pid':d['pid'],'vid':v['vid'],'variant':v,'fingerprint':item['fingerprint'],'season':d['season'],'audience':d.get('audience','men'),'title':title,'description':d['ai']['description'],'category':cat,'size':size,'color':color,'fx':fx,'tariff':config,'price':price,'photo':photos[-1]['file_id']})
+    t=token(shop,{'kind':'quote','pid':d['pid'],'vid':v['vid'],'variant':v,'fingerprint':item['fingerprint'],'season':d['season'],'audience':d.get('audience','men'),'title':title,'description':d['ai']['description'],'category':cat,'size':size,'color':color,'fx':fx,'tariff':config,'price':price,'safety':calc,'photo':photos[-1]['file_id']})
     return shop.send(shop.admin,'✅ Shu aniq rang va o‘lchamni '+shop.money(price)+' narxda kanal hamda saytga e’lon qilasizmi? Hech qanday CJ buyurtma yoki to‘lov amalga oshirilmaydi.',reply_markup=shop.keys((shop.button('✅ Tasdiqlash',f'cjapprove:{t}'),shop.button('❌ Bekor qilish',f'cjcancel:{t}')),(shop.button('＋ Guruhga saqlash',f'cjsave:{t}'),),(shop.button('‹ Tavsiyalar','manage:14'),)))
 
 def approve(shop,ident,source,client):
@@ -167,7 +168,7 @@ def approve(shop,ident,source,client):
     variant=next((v for v in fresh['variants'] if v['vid']==q['vid']),None)
     # A changed supplier option, cost, image or weight invalidates the approved quote.
     fx=cj.usd_rate()
-    if variant!=q['variant'] or cj_ai.fingerprint(fresh)!=q['fingerprint'] or cj.number(fx)!=cj.number(q['fx']):
+    if variant!=q['variant'] or cj_ai.fingerprint(fresh)!=q['fingerprint'] or cj.number(fx)!=cj.number(q['fx']) or safety.safe_quote(variant,q['tariff'],fx)!=q.get('safety'):
         raise cj.CJError('CJ narxi, kursi yoki variant ma’lumoti o‘zgargan. Qayta tekshiring. /cjreview')
     with shop.db:
         if shop.setting(key): return shop.send(shop.admin,'Bu variant avval e’lon qilingan.')
