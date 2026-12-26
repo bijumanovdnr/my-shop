@@ -115,7 +115,7 @@ def product_url(item):
 
 def notice_keys(shop,uid,ids):
     return shop.keys(*((shop.button(f"📦 Buyurtma #{oid}ni ochish",f"aorder:{oid}"),) for oid in ids),
-                     ({"text":"👤 Mijoz profili","url":f"tg://user?id={uid}"},))
+                     (shop.button("💬 Javob berish",f"areply:{uid}"),{"text":"👤 Mijoz profili","url":f"tg://user?id={uid}"}))
 
 
 def state(shop,oid):
@@ -144,7 +144,7 @@ def card(shop,row,statuses,next_states):
         lines.extend([f"\nJami haqiqiy xarajat: {shop.money(cost)}",f"Sotuv − kiritilgan xarajat: {shop.money(total-cost)}"])
     else:
         lines.append("\nJami xarajat: hali kiritilmagan.")
-    rows=[({"text":"👤 Mijoz profili","url":f"tg://user?id={row['uid']}"},)]
+    rows=[(shop.button("💬 Javob berish",f"areply:{row['uid']}"),{"text":"👤 Mijoz profili","url":f"tg://user?id={row['uid']}"})]
     p=loyalty.plan(shop,oid)
     if p: lines.append("\n"+loyalty.plan_text(shop,row))
     elif row["status"] in ("yangi","qabul") and row["payment"]=="pending":
