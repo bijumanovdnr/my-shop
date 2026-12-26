@@ -14,6 +14,7 @@ import admin_ui
 import fulfillment
 import delivery
 import payments
+import loyalty
 import telegram_webhook
 from storage import Postgres
 from catalog_web import make_http, CATEGORIES
@@ -36,6 +37,7 @@ CUSTOMER_COMMANDS = [
     ("shop", "Onlayn do‘konni ochish"),
     ("catalog", "Mahsulotlar katalogi"),
     ("myorders", "Buyurtmalarim va ularning holati"),
+    ("bonus", "DON COIN bonuslari va taklif havolasi"),
     ("ask", "Do‘kon bilan bog‘lanish"),
     ("delivery", "Yetkazish ma’lumotlarini yuborish"),
     ("cancel", "Yangi buyurtmani bekor qilish"),
@@ -143,6 +145,7 @@ class Shop:
         self.persistent = isinstance(db, Postgres)
         if self.persistent:
             db.initialize()
+            loyalty.initialize(db)
             return
         db.row_factory = sqlite3.Row
         db.executescript("""
@@ -167,6 +170,7 @@ class Shop:
         UPDATE products SET post='check' WHERE post='sending';
         """)
         web_orders.migrate(db)
+        loyalty.initialize(db)
 
     def send(self, chat, message, **args):
         if chat == self.admin and "reply_markup" not in args:
@@ -200,6 +204,9 @@ class Shop:
             rows.append(({"text": "🛍 Do‘kon sayti", "web_app": {"url": self.public_url}},))
         rows.extend([(self.button("🛍 Katalog", "menu:1"), self.button("📦 Buyurtmalarim", "menu:2")),
                      (self.button("💬 Bog‘lanish", "menu:4"), self.button("ℹ️ Yordam", "menu:3"))])
+        rows.append((self.button("🪙 Bonuslarim", "coin:0"),))
+        if loyalty.url(self):
+            rows.append(({"text":"⭐ Mijozlar fikri","url":loyalty.url(self)},))
         if uid == self.admin:
             rows.append((self.button("⚙️ Admin panel", "manage:0"),))
         return self.keys(*rows)
@@ -352,12 +359,27 @@ class Shop:
         if not re.fullmatch(r"[a-z]+:[0-9]{1,18}(?::[0-9]{1,2})?", data):
             return
         action, value, *extras = data.split(":")
+        n=int(value)
+        if action=="coin" and not extras:
+            loyalty.clear(self,uid)
+            return loyalty.customer(self,uid)
+        if action=="review" and not extras: return loyalty.review_start(self,uid,n)
+        if action=="rate" and len(extras)==1: return loyalty.review_rate(self,uid,n,int(extras[0]))
+        if action=="consent" and len(extras)==1: return loyalty.review_submit(self,uid,n,int(extras[0]))
+        if action=="coinuse" and not extras: return loyalty.request_discount(self,uid,n)
+        if action in ("revadmin","revpost","revhold","smm","finplan","finok"):
+            if uid!=self.admin or extras: return
+            self.panel_step=None
+            return {"revadmin":loyalty.review_admin,"revpost":loyalty.review_post,"revhold":loyalty.review_hold,"smm":loyalty.smm_draft,
+                    "finplan":loyalty.finance_begin,"finok":loyalty.finance_confirm}[action](self,n)
         if action in ("deliv","delivstop") and not extras:
+            loyalty.clear(self,uid)
             if action=="deliv": return delivery.begin(self,uid,int(value))
             d=delivery.pending(self,uid)
             if d and d.get("anchor")==int(value): delivery.clear(self,uid)
             return self.send(uid,"Manzilni keyin Buyurtmalarim bo‘limidan kiritishingiz mumkin.",reply_markup=self.main_menu(uid))
         if action == "menu" and not extras:
+            loyalty.clear(self,uid)
             delivery.clear(self,uid)
             self.ask_pending.discard(uid)
             if uid == self.admin:
@@ -389,6 +411,19 @@ class Shop:
         if uid == self.admin and action == "manage":
             self.panel_step = None
             self.add_wizard = None
+            if num == 47: return loyalty.reviews(self)
+            if num == 48:
+                self.panel_step=48
+                return self.send(uid,"Otziv kanalining @username yoki https://t.me/... havolasini yuboring.")
+            if num == 49: return loyalty.smm_menu(self)
+            if num == 51: return loyalty.finance_switch(self)
+            if num in (52,55):
+                self.set_setting("finance:enabled","on" if num==52 else "off")
+                return loyalty.finance_switch(self)
+            if num == 53:
+                self.panel_step=53
+                return self.send(uid,"SMM qoralamasi uchun yangi matn yuboring.")
+            if num == 54: return loyalty.smm_post(self)
             if num == 43: return admin_ui.wizard_start(self,update["update_id"])
             if num == 44: return cj_import.request_refresh(self)
             if num == 45:
@@ -721,8 +756,17 @@ class Shop:
                 return self.send(self.admin, "Buyurtma topilmadi yoki bu holatga o‘tib bo‘lmaydi.")
             if status=="qabul" and not fulfillment.quote_ok(self,row):
                 return self.send(self.admin,"⛔ Avval buyurtma oynasida «Xarid oldi jami xarajat»ni kiriting. Zaxirali foyda tekshirilmaguncha qabul qilinmaydi.")
+            payment_plan=loyalty.plan(self,row["id"])
+            if payment_plan and ((status=="yolda" and row["payment"] not in ("partial","paid")) or
+                                 (status=="yetkazildi" and row["payment"]!="paid")):
+                return self.send(self.admin,"Avval kerakli to‘lov haqiqatan olinganini tasdiqlang.")
             with self.db:
                 self.db.execute("UPDATE orders SET status=?,completed=? WHERE id=?", (status,int(time.time()) if status=="yetkazildi" else 0,oid))
+            updated=self.db.execute("SELECT * FROM orders WHERE id=?",(oid,)).fetchone()
+            if status=="bekor" and updated["payment"] in ("pending","refunded"):
+                loyalty.release_discount(self,updated)
+            loyalty.settle(self,int(oid))
+            if status=="yetkazildi": loyalty.invite(self,updated)
             try:
                 self.send(row["uid"], f"Buyurtma #{oid}: {STATUSES[status]}. Xaridingiz barakali bo‘lsin! 🤍")
             except TelegramError:
@@ -761,9 +805,20 @@ class Shop:
         rows = (self.db.execute(fields + " ORDER BY id DESC LIMIT 15").fetchall()
                 if admin else self.db.execute(fields + " WHERE uid=? ORDER BY id DESC LIMIT 15", (uid,)).fetchall())
         keys=[(self.button(f"📍 #{o['id']} telefon/manzil",f"deliv:{o['id']}"),) for o in rows if o["status"] in ("yangi","qabul")][:5]
-        keys.append((self.button("‹ Menyu","menu:0"),))
-        self.send(uid, "\n".join(f"#{o['id']} {o['title']} · {self.money(o['price']*o['quantity'])} · "
-            f"{o['size']}/{o['color']} ×{o['quantity']} · {STATUSES[o['status']]} · 💳 {payments.LABELS[o['payment']]}" for o in rows) or "Hali buyurtma yo‘q.",reply_markup=self.keys(*keys))
+        lines=[]
+        for o in rows:
+            text=f"#{o['id']} {o['title']} · {self.money(o['price']*o['quantity'])} · {o['size']}/{o['color']} ×{o['quantity']} · {STATUSES[o['status']]} · 💳 {payments.LABELS[o['payment']]}"
+            p=loyalty.plan(self,o["id"])
+            if p: text+="\n"+loyalty.plan_text(self,o)
+            if not admin and o["status"]=="yetkazildi" and o["payment"]=="paid" and not self.db.execute("SELECT 1 FROM reviews WHERE oid=?",(o["id"],)).fetchone():
+                keys.append((self.button(f"⭐ #{o['id']} Fikr bildirish",f"review:{o['id']}"),))
+            if not admin and not p and o["status"] in ("yangi","qabul") and o["payment"]=="pending" and loyalty.balance(self.db,uid)>0:
+                keys.append((self.button(f"🪙 #{o['id']} Bonus ishlatish",f"coinuse:{o['id']}"),))
+            lines.append(text)
+        keys.append((self.button("🪙 Bonuslarim","coin:0"),self.button("‹ Menyu","menu:0")))
+        # Telegram message length; preserve the newest entries and corresponding buttons.
+        text="\n\n".join(lines) or "Hali buyurtma yo‘q."
+        self.send(uid,text[:4000],reply_markup=self.keys(*keys))
 
 
     def handle(self, update):
@@ -795,6 +850,7 @@ class Shop:
             if not body.startswith("/"):
                 if isinstance(step,tuple):
                     action,ident=step
+                    if action=="finprice": return loyalty.finance_input(self,ident,body)
                     if action=="wizard": return admin_ui.wizard_input(self,ident,body,msg)
                     if action=="cjcost": return fulfillment.save_quote(self,ident,body,STATUSES,NEXT)
                     if action in ("cjref","cjtrack"): return fulfillment.input_reference(self,ident,action,body,STATUSES,NEXT)
@@ -804,6 +860,8 @@ class Shop:
                         if row: return fulfillment.card(self,row,STATUSES,NEXT)
                         return
                     return self.admin_command("/"+action,str(ident) + (" "+body if action!="photo" else ""),msg,update["update_id"])
+                if step==48: return loyalty.connect_channel(self,body)
+                if step==53: return loyalty.smm_edit(self,body)
                 if step==46:
                     if not 15<=len(body)<=600:
                         self.panel_step=46
@@ -828,6 +886,7 @@ class Shop:
             return self.help(uid)
         match = re.match(r"^(/\w+)(?:@(\w+))?(?:\s+|$)([\s\S]*)$", body)
         if not match:
+            if loyalty.review_input(self,uid,msg,body): return
             if body and delivery.handle_text(self,uid,body): return
             if uid in self.ask_pending and body:
                 self.ask_pending.discard(uid)
@@ -837,12 +896,17 @@ class Shop:
             return
         self.ask_pending.discard(uid)
         delivery.clear(self,uid)
+        loyalty.clear(self,uid)
         if uid == self.admin: self.add_wizard = None
         cmd, mention, arg = match.groups()
         if mention and mention.lower() != self.username.lower():
             return
         if cmd in ("/start", "/shop", "/catalog", "/myorders"):
             self.clear_legacy_keyboard(uid)
+        if cmd == "/bonus": return loyalty.customer(self,uid)
+        if cmd == "/start" and arg.startswith("ref_"):
+            loyalty.attribute(self,uid,arg.strip())
+            return self.welcome(uid,user.get("first_name",""))
         if cmd == "/start" and not arg.strip():
             return self.welcome(uid, user.get("first_name", ""))
         if cmd == "/menu":
@@ -864,7 +928,7 @@ class Shop:
                     return self.send(uid,"/delivery " + oid + " telefon, manzil va ixtiyoriy izoh")
                 delivery.apply(self,uid,int(oid),info)
                 return self.send(uid,"Yetkazish ma’lumotingiz saqlandi. Jazakallohu xayran! 🤍")
-            if order["status"] != "yangi" or order["payment"]=="paid":
+            if order["status"] != "yangi" or order["payment"] in ("partial","paid"):
                 return self.send(uid,"Tasdiqlangan buyurtma uchun /ask orqali bog‘laning.")
             try:
                 self.send(self.admin, f"Buyurtma #{oid} mijoz tomonidan bekor qilindi.")
@@ -872,6 +936,8 @@ class Shop:
                 return self.send(uid,"Bekor qilinmadi. Qayta urinib ko‘ring.")
             with self.db:
                 self.db.execute("UPDATE orders SET status='bekor' WHERE id=?", (oid,))
+            loyalty.release_discount(self,order)
+            loyalty.settle(self,int(oid))
             return self.send(uid,f"Buyurtma #{oid} bekor qilindi.")
         if cmd == "/help":
             return self.help(uid)
@@ -1031,12 +1097,13 @@ def main():
                 if not shop.setting("autopost"):
                     shop.set_setting("autopost","on")
             LOG.info("Channel sync: %s", "ready" if shop.sync else "permission unavailable")
+        loyalty.configure(shop)
         if inbox:
             telegram_webhook.register(api,public_url,inbox.secret)
             inbox.ready.set()
-        if shop.setting("ui:commands:version")!="2026-12-webhook":
+        if shop.setting("ui:commands:version")!="2026-12-loyalty":
             configure_bot(api, int(admin), trial=trial)
-            shop.set_setting("ui:commands:version","2026-12-webhook")
+            shop.set_setting("ui:commands:version","2026-12-loyalty")
         if url and os.environ.get("CJ_API_KEY"):
             threading.Thread(target=cj_import.startup_probe, args=(url,api,int(admin)), daemon=True).start()
         offset = int(shop.setting("offset", "0"))

@@ -4,6 +4,7 @@ import re
 import time
 import cj_import as cj
 import payments
+import loyalty
 import cj_safety as safety
 
 CJ_HOME = "https://cjdropshipping.com/"
@@ -137,6 +138,10 @@ def card(shop,row,statuses,next_states):
     else:
         lines.append("\nJami xarajat: hali kiritilmagan.")
     rows=[({"text":"👤 Mijoz profili","url":f"tg://user?id={row['uid']}"},)]
+    p=loyalty.plan(shop,oid)
+    if p: lines.append("\n"+loyalty.plan_text(shop,row))
+    elif row["status"] in ("yangi","qabul") and row["payment"]=="pending":
+        rows.append((shop.button("💳 Oldindan/qoldiq reja",f"finplan:{oid}"),))
     rows.extend(payments.options(shop,row))
     if items:
         lines.append("\n🇨🇳 CJ mahsulotlari · saqlangan aniq variantlar")
@@ -182,7 +187,7 @@ def prompt(shop, row, action):
     if row["status"] not in OPEN or row["status"]=="yangi" or not order_source(shop,row):
         return shop.send(shop.admin,"Avval buyurtmani qabul qiling va CJ manbasini tekshiring.")
     oid=row["id"]
-    if action=="acjref" and (row["payment"]!="paid" or not shop.setting(f"fulfill:delivery:{oid}") or (not state(shop,oid).get("order_ref") and not quote_ok(shop,row))):
+    if action=="acjref" and (row["payment"] not in ("paid","partial") or not shop.setting(f"fulfill:delivery:{oid}") or (not state(shop,oid).get("order_ref") and not quote_ok(shop,row))):
         return shop.send(shop.admin,"Avval xarid oldi xarajatini tekshiring, mijoz to‘lovini tasdiqlang va yetkazish ma’lumotini oling.",reply_markup=shop.keys((shop.button("‹ Buyurtma",f"aorder:{oid}"),)))
     if action=="acjtrack" and not state(shop,oid).get("order_ref"):
         return shop.send(shop.admin,"Avval CJ buyurtma raqamini kiriting.")
@@ -198,7 +203,7 @@ def input_reference(shop,oid,mode,body,statuses,next_states):
     if not row or row["status"] not in OPEN or row["status"]=="yangi" or not order_source(shop,row):
         return shop.send(shop.admin,"Bu buyurtmani hozir tahrirlab bo‘lmaydi.")
     data=state(shop,oid)
-    if mode=="cjref" and (row["payment"]!="paid" or not shop.setting(f"fulfill:delivery:{oid}") or (not data.get("order_ref") and not quote_ok(shop,row))):
+    if mode=="cjref" and (row["payment"] not in ("paid","partial") or not shop.setting(f"fulfill:delivery:{oid}") or (not data.get("order_ref") and not quote_ok(shop,row))):
         return shop.send(shop.admin,"Avval xarid oldi xarajatini tekshiring, mijoz to‘lovini tasdiqlang va yetkazish ma’lumotini oling.")
     if mode=="cjtrack" and not data.get("order_ref"):
         return shop.send(shop.admin,"Avval CJ buyurtma raqamini kiriting.")

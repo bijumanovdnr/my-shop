@@ -7,6 +7,7 @@ import cj_import
 import fulfillment
 import cj_watch
 import payments
+import loyalty
 
 SECTIONS = {
     24: ("🛍 Mahsulotlar", "Mahsulot qo‘shing yoki mavjud mahsulotni tanlab tahrirlang."),
@@ -30,6 +31,7 @@ def menu(shop, section=0):
                          reply_markup=shop.keys((key("🛍 Mahsulotlar", 24), key("📦 Buyurtmalar", 25)),
                            (key("🤖 AI va import", 26), key("💰 Moliya", 27)),
                            (key("📣 Kanal", 28), key("📖 Yordam", 29)),
+                           (key("⭐ Otzivlar",47),key("📣 SMM",49)),
                            (shop.button("‹ Mijoz menyusi", "menu:0"),)))
     title, desc = SECTIONS[section]
     if section == 24:
@@ -62,7 +64,7 @@ def menu(shop, section=0):
                 (key("🚚 Kargo tarifi", 36), key("💰 Ustama", 22)),
                 (key("🏠 Ombor sozlamasi", 37), key("📋 Batafsil holat", 15))]
     elif section == 27:
-        rows = [(key("📊 Bugungi hisobot", 16),), (key("💰 Ustama foizi", 22),), (key("📦 Xarajat kiritish", 31),)]
+        rows = [(key("📊 Bugungi hisobot", 16),), (key("💰 Ustama foizi", 22),), (key("📦 Xarajat kiritish", 31),), (key("💳 Qisman to‘lov sozlamasi",51),)]
     elif section == 28:
         enabled = shop.setting("autopost") == "on"
         desc += "\n\nAvtomatik post: " + ("yoqilgan" if enabled else "o‘chirilgan")

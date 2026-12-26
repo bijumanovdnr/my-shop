@@ -4,6 +4,7 @@ import hmac
 import json
 import re
 import time
+import loyalty
 from datetime import datetime, timezone, timedelta
 from urllib.parse import parse_qsl
 
@@ -38,7 +39,7 @@ def profile(db,user):
     counts=db.execute("SELECT COUNT(*) AS total, SUM(CASE WHEN status='yetkazildi' THEN 1 ELSE 0 END) AS done, SUM(CASE WHEN status NOT IN ('yetkazildi','bekor') THEN 1 ELSE 0 END) AS active FROM orders WHERE uid=?",(uid,)).fetchone()
     count=counts['done'] or 0
     return {'user':user,'orders':[{'id':str(r['id']),'title':r['title'],'price':r['price'],'size':r['size'],'color':r['color'],'quantity':r['quantity'],'status':r['status'],'payment':r['payment']} for r in rows],
-            'summary':{'total':int(counts['total']),'active':int(counts['active'] or 0),'delivered':int(count)},'points':int(count),'points_note':'Yetkazilgan har bir buyurtma uchun 1 ball. Hozircha ballar pul yoki chegirma emas.'}
+            'summary':{'total':int(counts['total']),'active':int(counts['active'] or 0),'delivered':int(count)},'points':int(count),'coin_balance':max(0,loyalty.balance(db,uid)),'points_note':'DON COIN: 1 coin = 1 so‘mlik chegirma. Bonus haqiqiy foydadan; ishlatish uchun botdagi Buyurtmalarim bo‘limiga o‘ting.'}
 
 def day_start(now=None):
     day=datetime.fromtimestamp(now if now is not None else time.time(),TZ)
@@ -50,12 +51,20 @@ def stats(shop):
     done=shop.db.execute("SELECT COUNT(*) AS n, COALESCE(SUM(price*quantity),0) AS total, COALESCE(SUM(CASE WHEN actual_cost IS NOT NULL THEN price*quantity-actual_cost ELSE 0 END),0) AS profit, SUM(CASE WHEN actual_cost IS NULL THEN 1 ELSE 0 END) AS missing FROM orders WHERE completed>=? AND status='yetkazildi'",(start,)).fetchone()
     paid=shop.db.execute("SELECT COUNT(*) AS n,COALESCE(SUM(price*quantity),0) AS total FROM orders WHERE created>=? AND payment='paid'",(start,)).fetchone()
     top=shop.db.execute("SELECT product,MAX(title) AS title,SUM(quantity) AS qty FROM orders WHERE status='yetkazildi' GROUP BY product ORDER BY qty DESC LIMIT 5").fetchall()
+    coins=shop.db.execute("SELECT COALESCE(SUM(CASE WHEN b>0 THEN b ELSE 0 END),0) AS n FROM (SELECT SUM(amount) AS b FROM coin_ledger GROUP BY uid) a").fetchone()["n"]
+    partial=shop.db.execute("SELECT COALESCE(SUM(p.advance),0) AS n FROM payment_plans p JOIN orders o ON o.id=p.oid WHERE o.payment='partial'").fetchone()["n"]
+    discounts=shop.db.execute("SELECT COALESCE(SUM(-l.amount),0) AS n FROM coin_ledger l JOIN orders o ON o.id=l.oid WHERE l.kind='redeem' AND o.completed>=? AND o.status='yetkazildi'",(start,)).fetchone()["n"]
+    realized=shop.db.execute("SELECT COALESCE(SUM(o.price*o.quantity-COALESCE(p.discount,0)-o.actual_cost),0) AS n FROM orders o LEFT JOIN payment_plans p ON o.id=p.oid WHERE o.completed>=? AND o.status='yetkazildi' AND o.payment='paid' AND o.actual_cost IS NOT NULL",(start,)).fetchone()["n"]
     return shop.send(shop.admin,"📊 Bugungi hisobot (Toshkent vaqti)\n"
         f"Yangi, bekor qilinmagan: {created['n']} ta · {shop.money(created['total'])}\n"
         f"Yetkazilgan: {done['n']} ta · {shop.money(done['total'])}\n"
         f"Xarajati kiritilgan buyurtmalar farqi: {shop.money(done['profit'])}\n"
         f"Xarajati hali noma’lum: {done['missing'] or 0} ta\n"
         f"Bugungi buyurtmalardan to‘langan deb belgilangan: {paid['n']} ta · {shop.money(paid['total'])}\n"
+        f"Jami faol avans: {shop.money(partial)}\n"
+        f"Bugun ishlatilgan bonus: {shop.money(discounts)}\n"
+        f"Bugun yakunlangan, to‘langan savdo: chegirmadan keyingi foyda {shop.money(realized)} (kiritilgan xarajat asosida)\n"
+        f"DON COIN umumiy sof balans: {max(0,coins):,} coin\n"
         "To‘lov qo‘lda tasdiqlanadi; hisob bank bilan avtomatik bog‘lanmagan.\n"
         "/cost ID JAMI_XARAJAT — haqiqiy xarajat (so‘m)\n\n"
         "🏆 Yetkazilgan mahsulotlar (jami):\n"+("\n".join(f"{r['title'][:55]} · {r['qty']} dona" for r in top) or "Hali yo‘q."))
@@ -65,4 +74,5 @@ def set_cost(shop,arg):
     if not m: return shop.send(shop.admin,"/cost ID JAMI_XARAJAT (so‘m, barcha dona uchun)")
     with shop.db:
         cur=shop.db.execute("UPDATE orders SET actual_cost=? WHERE id=?",(int(m[2]),int(m[1])))
+    if cur.rowcount: loyalty.settle(shop,int(m[1]))
     return shop.send(shop.admin,"Xarajat saqlandi. /stats" if cur.rowcount else "Buyurtma topilmadi.")

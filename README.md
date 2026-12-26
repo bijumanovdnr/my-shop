@@ -108,3 +108,33 @@ AI tarif/limitini oshirmasdan mavjud CJ tafsilotlaridagi material va tavsifni ha
 Yangi CJ e’lonlari: katta ma’lum katalog og‘irligi, +30% yoki +100 g (kattasi), 100 g gacha yuqoriga yaxlitlash; CJ xarid narxiga +10%, Xitoy ichki yetkazishga +25% yoki +$1 (kattasi), kargoga +10% (DTD $9.49/kg bo‘lsa ehtiyotkor $13/kg), kursga +5%, 10 ming so‘m qo‘shimcha zaxira. Zaxirali tannarxdan ustama kamida 15% yoki 10 ming so‘m; to‘plam chegirmasi ham zarar chegarasidan o‘tmasa ruxsat. Bu taxmin, bojxona, haqiqiy hajmiy vazn va mahalliy yetkazish narxlarini aniq tasdiqlash talab etiladi. Oldingi e’lonlar avtomatik qimmatlashmaydi; mavjud nazorat so‘rovi ularning xavfli narxini vaqtincha yopishi mumkin.
 
 Buyurtmalar → buyurtma → Xarid oldi jami xarajat: haqiqiy checkout, yuqori taxminiy yuk vazni, barcha to‘lov/bojxona/yetkazish xarajatlarini **barcha dona uchun** so‘mda kiriting. 30 daqiqa amal qiladi; kamida 15% yoki har dona uchun 10 ming so‘m zaxirali foyda qolmasa CJ buyurtmasini qabul qilish va to‘langan deb belgilash bloklanadi. Xarid faqat mijoz to‘lovi va yetkazish ma’lumoti tasdiqidan keyin admin tomonidan qo‘lda qilinadi. Hech qanday xarid yoki to‘lov avtomatik yuborilmaydi. 
+
+## DON COIN, qisman to‘lov, otzivlar va SMM (2026-12)
+
+- Mijoz menyusida **Bonuslarim** va ulanish tekshirilgach **Mijozlar fikri** chiqadi.
+  Bonuslar haqiqatan topshirilgan, to‘liq to‘langan, tannarxi kiritilgan savdodan
+  hisoblanadi (jami ko‘pi bilan haqiqiy foydaning 10%). Xarid uchun 1% gacha,
+  matnli fikr uchun 2 000 gacha, rasm/video bilan 5 000 gacha, do‘stning ilk
+  yakunlangan xaridi uchun 3 000 gacha. 1 coin = 1 so‘m chegirma; naqdga
+  almashtirilmaydi. Fikrning bahosi/ommaviy roziligi bonus miqdoriga ta’sir
+  qilmaydi. Qaytarilgan buyurtma va xarajat tuzatishida balans qayta hisoblanadi.
+- **Otzivlar**: @donwear_otziv kanalida botga Post Messages huquqi berilgan.
+  Ulanish faqat kanal va huquq tekshiruvdan o‘tganda avtomatik saqlanadi.
+  Admin Boshqaruv → Otzivlar → Kanalni ulash orqali qayta tekshirishi mumkin.
+  Faqat haqiqiy buyurtma egasi 1–5 baho va matn/rasm/video yuboradi. Ommaviy
+  ruxsat bo‘lsa ham postni moderator shaxsiy ma’lumot yo‘qligini tekshirib
+  tasdiqlaydi. Bonus ijobiylikka bog‘liq emas. Noaniq yuborishda takrorlanmaydi.
+- **Qisman to‘lov**: dastlab o‘chiq. Savdo uchun qonuniy hisob, fiskal va qaytarish
+  jarayoni, yetarli refund zaxirasi tayyor bo‘lmaguncha yoqmang. Moliya →
+  Qisman to‘lov sozlamasi. Har bir buyurtmada xavfsiz jami xarajatni (hamma
+  dona, kargo, kurs, komissiya va zaxira bilan) tekshiring. Avans ≥70% va
+  ≥xarajat, ≤85%; qolgani topshirishda. Mijoz so‘ragan coin chegirmasi xavfsiz
+  marja va balans bilan cheklanadi; reja tasdiqlanganda rezerv qilinadi.
+  Hech qanday pul avtomatik olinmaydi/qaytarilmaydi; admin haqiqiy operatsiyani
+  belgilaydi. Yetkazildi holati rejadagi to‘lov to‘liq bo‘lgach ochiladi.
+- **SMM**: admin Boshqaruv → SMM → 7 kunlik mavzu, tahrirlash, Telegramga
+  tasdiqlab joylash. Instagram uchun matnni qo‘lda ishlatish mumkin. Bu mahalliy
+  shablonlar, qo‘shimcha Gemini/CJ so‘rovlari yoki pulli scheduler YO‘Q.
+- Integratsiya PostgreSQL va SQLite uchun idempotent qo‘shimcha jadvallar
+  yaratadi; avvalgi buyurtma va kataloglar saqlanadi. Haqiqiy to‘lov, CJ xaridi,
+  kargo tracking, ijtimoiy tarmoq postlari va qaytarish qo‘lda tasdiqlanadi.
