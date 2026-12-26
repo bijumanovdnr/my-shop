@@ -257,7 +257,7 @@ def request_refresh(shop,now=None):
     allowed=next_search_allowed(search_runs(shop,now),now)
     if allowed>now:
         minutes=(allowed-now+59)//60
-        return shop.send(shop.admin,f"Qidiruvni tez-tez takrorlamaymiz. Yangi qidiruvni {minutes} daqiqadan keyin so‘rashingiz mumkin.",reply_markup=back)
+        return shop.send(shop.admin,f"CJ qidiruvining ichki cheklovi: 24 soatda 4 marta. Keyingi qidiruv {minutes} daqiqadan keyin. Bu AI limiti emas; mavjud mos qoralamalar alohida baholanadi. Qo‘lda mahsulot qo‘shish cheklanmaydi.",reply_markup=back)
     shop.set_setting("cj:next",0)
     return shop.send(shop.admin,"🔎 Yangi qidiruv navbatga qo‘yildi. Server faol bo‘lsa odatda 15 daqiqa ichida boshlanadi. Kunlik AI va CJ chegaralari saqlanadi. Faqat qoralamalar.",reply_markup=back)
 
@@ -370,7 +370,7 @@ def review_queue(store,now,client=None):
     if int(store.setting("cj:ai:pause","0"))>now or len(cj_ai.used_requests(store,now))>=cj_ai.DAILY_CAP:
         return 0
     report=json.loads(store.setting("cj:batch","{}"))
-    if report.get("season")!=cj_ai.season(store) or report.get("audience","men")!=cj_ai.audience(store):
+    if report.get("season")!=cj_ai.season(store):
         return 0
     candidates=[]
     for pid in report.get("products",{}):
