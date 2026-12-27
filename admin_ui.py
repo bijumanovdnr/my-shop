@@ -48,9 +48,8 @@ def menu(shop, section=0):
         desc += "\nKimlar uchun: " + cj_ai.AUDIENCES[cj_ai.audience(shop)]
         desc += "\nImport: " + ("yoqilgan" if enabled else "o‘chirilgan")
         desc += "\nAI: " + (("yoqilgan" if ai else "o‘chirilgan") if cj_ai.configured() else "kalit sozlanmagan")
-        desc += "\nCJ ichki limit: 64 jami so‘rov / 24 soat (qo‘lda va avtomatik). 36 gacha fon ishlari, 28 tasi admin uchun zaxira.\n🔗 CJ mahsulot havolasini botga yuboring — AI ishlatmasdan narx va rasmli tasdiqlash tayyorlanadi."
-        desc += "\nAI ichki limit: " + cj_ai.budget_status(shop,int(time.time())) + " · har so‘rovda 3 tagacha mahsulot"
-        desc += "\n" + cj_ai.status_line(shop,int(time.time()))
+        desc += "\n\n📊 Bepul limitlar (24 soat)\n"+cj_import.limit_status(shop,int(time.time()))
+        desc += "\n🔗 CJ havolasini yuboring — AI ishlatmasdan rasmli tasdiqlash tayyorlanadi."
         desc += "\nKargo: " + (cj_import.cargo_label(shop) if shop.setting("cj:cargo:rate") else f"${tariff['cargo']}/kg" if tariff else "belgilanmagan")
         if shop.setting("cj:cargo:provider"):
             desc += "\n" + cj_import.cargo_notice(shop)
