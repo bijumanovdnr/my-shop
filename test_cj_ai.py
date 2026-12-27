@@ -136,6 +136,7 @@ class AITests(unittest.TestCase):
         self.ai.review_many.assert_called_once()
 
     def test_search_rotation_retention_and_manual_guard(self):
+        self.shop.set_setting("cj:all:calls","[]") # fake supplier has no API reservations
         supplier=Mock()
         supplier.search.side_effect=lambda term,page: [{'id':f'P{(supplier.search.call_count-1)//4+1}'}]
         supplier.detail.side_effect=lambda pid:{**self.data,'pid':pid,'variants':[{**self.data['variants'][0],'vid':pid+'V'}]}
