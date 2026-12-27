@@ -14,6 +14,28 @@ class CJTests(unittest.TestCase):
         self.data={"pid":"P1","productNameEn":"Hoodie","productSku":"SKU","bigImage":"https://cf.cjdropshipping.com/one.jpg",
                    "variants":[{"vid":"V1","variantWeight":500,"variantSellPrice":10,"variantKey":"Black-M"}]}
     def tearDown(self): self.db.close()
+    def test_owner_results_notification_persists_and_retries(self):
+        import json
+        from cj_import import notify_results, RESULT_NOTICE_KEY
+        from main import TelegramError
+        self.assertFalse(notify_results(self.shop,self.api,1,now=100))
+        self.assertEqual(self.api.actions,[])
+        with patch.object(self.api,"call",side_effect=TelegramError(429,1200)) as mocked:
+            self.assertFalse(notify_results(self.shop,self.api,1,3,2,now=100))
+            self.assertFalse(notify_results(self.shop,self.api,1,1,0,now=200))
+            mocked.assert_called_once()
+        pending=json.loads(self.shop.setting(RESULT_NOTICE_KEY))
+        self.assertEqual((pending["found"],pending["reviewed"],pending["retry_at"]),(4,2,1300))
+        self.assertTrue(notify_results(self.shop,self.api,1,now=1300))
+        method,fields=self.api.actions[-1]
+        self.assertEqual((method,fields["chat_id"]),("sendMessage",1))
+        self.assertIn("4 ta yangi",fields["text"])
+        self.assertIn("2 ta AI",fields["text"])
+        self.assertEqual(self.shop.setting(RESULT_NOTICE_KEY),"{}")
+        self.assertFalse(notify_results(self.shop,self.api,1,now=2200))
+        self.assertEqual(len(self.api.actions),1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM products").fetchone()[0],0)
+
     def test_price(self):
         self.assertEqual(price_usz(10,500,2,8,12500,25),250000)
         for wrong in ("nan","-1","0"):
