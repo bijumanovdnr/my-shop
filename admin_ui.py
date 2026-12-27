@@ -136,7 +136,7 @@ def color_editor(shop, row, action, extras):
           (shop.button("‹ Ranglar",f"acolors:{ident}"),)]
     caption=f"🎨 {colors[i]} · {j+1}/{len(photos)}-rasm\nMos rasmni tanlang va tasdiqlang."
     try:
-        return shop.api.call("sendPhoto",chat_id=shop.admin,photo=photos[j],caption=caption,reply_markup=shop.keys(*rows))
+        return shop.screen("sendPhoto",chat_id=shop.admin,photo=photos[j],caption=caption,reply_markup=shop.keys(*rows))
     except Exception as exc:
         # No mapping change on a failed preview.
         return shop.send(shop.admin,"Rasmni ochib bo‘lmadi. Qayta urinib ko‘ring.",reply_markup=shop.keys((shop.button("‹ Ranglar",f"acolors:{ident}"),)))

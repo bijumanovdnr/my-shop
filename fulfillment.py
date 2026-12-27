@@ -39,11 +39,19 @@ def supplier_item(shop, local_id,size=None,color=None):
             "usd":cj.text(v.get("usd"),30),"variant_sku":cj.text(v.get("sku"),100)}
 
 
+def valid_pair(shop,product_id,size,color):
+    raw=shop.setting("variantpairs:"+str(product_id))
+    if not raw: return True
+    try: return [size,color] in json.loads(raw)
+    except (ValueError,TypeError): return False
+
+
 def source(shop, product_id, size, color):
     """Resolve saved exact published variant(s), including all three bundle components."""
     p=shop.db.execute("SELECT sizes,colors FROM products WHERE id=?",(product_id,)).fetchone()
     if not p or size not in json.loads(p["sizes"]) or color not in json.loads(p["colors"]):
         return []
+    if not valid_pair(shop,product_id,size,color): return []
     bundle=obj(shop, f"cj:bundle:{product_id}")
     if bundle:
         ids=bundle.get("component_ids",[])

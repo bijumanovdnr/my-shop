@@ -50,6 +50,7 @@ def get_items(shop, choices, lock=False):
         sizes, colors = json.loads(p["sizes"]), json.loads(p["colors"])
         if not 0 <= si < len(sizes) or not 0 <= ci < len(colors):
             raise ValueError("no such variant")
+        if not fulfillment.valid_pair(shop,pid,sizes[si],colors[ci]): raise ValueError("no such variant")
         result.append({"id": pid, "size": sizes[si], "color": colors[ci],
                        "title": p["title"], "price": p["price"], "quantity": qty})
     return result
@@ -135,3 +136,4 @@ def confirm(shop, uid, nonce, cancel=False):
               "Do‘kon buyurtmangizni ko‘rib chiqadi. Holatini /myorders orqali kuzatishingiz mumkin.\n"
               "Xaridingiz barakali bo‘lsin!",
               int(received[0][1:]))
+

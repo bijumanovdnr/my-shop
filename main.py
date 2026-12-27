@@ -187,14 +187,36 @@ class Shop:
         web_orders.migrate(db)
         loyalty.initialize(db)
 
-    def send(self, chat, message, **args):
+    def remove_admin_message(self,message_id):
+        if type(message_id) is not int or message_id<=0: return
+        try: self.api.call("deleteMessage",chat_id=self.admin,message_id=message_id)
+        except TelegramError:
+            # Telegram may refuse deletion of old messages. Navigation still works.
+            pass
+
+    def screen(self,method,**args):
+        if args.get("chat_id")!=self.admin: return self.api.call(method,**args)
+        previous=self.setting("admin:screen")
+        clicked=getattr(self,"_admin_screen_origin",None)
+        if previous.isdigit(): self.remove_admin_message(int(previous))
+        if type(clicked) is int and str(clicked)!=previous: self.remove_admin_message(clicked)
+        self._admin_screen_origin=None
+        result=self.api.call(method,**args)
+        if isinstance(result,dict) and type(result.get("message_id")) is int:
+            self.set_setting("admin:screen",result["message_id"])
+        return result
+
+    def send(self, chat, message, screen=None, **args):
+        if screen is None:
+            actions=[b.get("callback_data","").split(":")[0] for row in args.get("reply_markup",{}).get("inline_keyboard",[]) for b in row]
+            screen=bool(actions) and all(a=="manage" or a.startswith("cj") or a.startswith("aw") or a in ("aprods","aprod","aorders","menu","acolors","acolor","acolorpage","acolorsave") for a in actions)
         if chat == self.admin and "reply_markup" not in args:
             args["reply_markup"] = self.keys((self.button("⚙️ Boshqaruv", "manage:0"),))
-        return self.api.call("sendMessage", chat_id=chat, text=message, **args)
+        return (self.screen if screen and chat==self.admin else self.api.call)("sendMessage", chat_id=chat, text=message, **args)
 
     def best_effort(self, chat, message, **args):
         try:
-            self.send(chat, message, **args)
+            self.send(chat, message, screen=False, **args)
         except TelegramError as exc:
             LOG.warning("A private notification failed (code %s).", exc.code)
 
@@ -312,7 +334,7 @@ class Shop:
         gallery=[p["photo"],*json.loads(self.setting("gallery:"+str(p["id"]),"[]"))]
         gallery=[x for x in gallery if x][:10]
         cjmeta=json.loads(self.setting("cj:product:"+str(p["id"]),"{}"))
-        album=channel and cjmeta.get("manual_link") and len(gallery)>1
+        album=channel and (cjmeta.get("manual_link") or self.setting("variantpairs:"+str(p["id"]))) and len(gallery)>1
         if channel:
             if bundle or self.setting("cj:product:"+str(p["id"])):
                 lines=["✨ "+p["title"],"💰 "+self.money(p["price"])]
@@ -321,7 +343,10 @@ class Shop:
                     lines.append("To‘plam chegirmasi: 5%")
                 else:
                     if description and len(description)<=80: lines.append(description)
-                    lines.extend(["📏 "+", ".join(json.loads(p["sizes"])),"🎨 "+", ".join(json.loads(p["colors"]))])
+                    sizes,colors=json.loads(p["sizes"]),json.loads(p["colors"])
+                    pairs=json.loads(self.setting("variantpairs:"+str(p["id"]),"[]"))
+                    lines.extend(["📏 "+", ".join(sizes)+(" (rangga qarab)" if pairs and len(pairs)<len(sizes)*len(colors) else ""),
+                                  "🎨 "+", ".join(colors)])
                 lines.extend(["✈️ Taxminiy yetkazish: 10–15 kun","💳 Avans, qolgani kelganda · tasdiqdan so‘ng."])
                 text="\n".join(lines)
             args={"reply_markup":self.channel_buttons(p["id"])}
@@ -384,6 +409,7 @@ class Shop:
             label = "O‘lchamni" if step == "size" else "Rangni"
             return self.send(uid, f"✨ {p['title']}\n\nIltimos, o‘zingizga mos {label.lower()} tanlang:", reply_markup=self.keys(*[
                 (self.button(item, f"{step}:{nonce}:{i}"),) for i, item in enumerate(choices)
+                if step=="size" or fulfillment.valid_pair(self,p["id"],draft["size"],item)
             ], (self.button("Bekor qilish", f"stop:{nonce}"),)))
         summary = (f"🤍 Tanlovingizni tekshirib oling!\n\n"
                    f"🛍 {p['title']}\n📏 O‘lcham: {draft['size']}\n🎨 Rang: {draft['color']}\n"
@@ -421,6 +447,11 @@ class Shop:
             return
         action, value, *extras = data.split(":")
         n=int(value)
+        if uid==self.admin and (action.startswith("cj") or action=="manage"):
+            old_markup=msg.get("reply_markup",{}).get("inline_keyboard",[])
+            old_actions=[b.get("callback_data","").split(":")[0] for row in old_markup for b in row]
+            if old_actions and all(a=="manage" or a=="menu" or a.startswith("cj") for a in old_actions):
+                self._admin_screen_origin=msg.get("message_id")
         if action=="areply" and not extras:
             if uid!=self.admin or n<=0: return
             self.panel_step=("replycustomer",n)
@@ -615,6 +646,8 @@ class Shop:
             i = int(extras[0])
             if i >= len(choices):
                 return
+            if action=="color" and not fulfillment.valid_pair(self,p["id"],draft["size"],choices[i]):
+                return self.show_choices(uid,draft,p)
             with self.db:
                 if action == "size":
                     self.db.execute("UPDATE drafts SET size=?,step='color' WHERE uid=?", (choices[i], uid))
@@ -623,12 +656,14 @@ class Shop:
             new = self.db.execute("SELECT * FROM drafts WHERE uid=?", (uid,)).fetchone()
             return self.show_choices(uid, new, p)
         if action == "ok" and draft["step"] == "confirm":
+            if not fulfillment.valid_pair(self,p["id"],draft["size"],draft["color"]):
+                return self.send(uid,"Bu rang va o‘lcham birgalikda mavjud emas. Katalogdan qayta tanlang.")
             ref = num * 10 if self.relay else None
             if ref and not self.persistent and not self.forward_request(uid, f"#{ref} {p['title']} · {draft['size']}/{draft['color']} · {self.money(p['price'])}",[ref]):
                 return
             with self.db:
                 current=self.product(draft["product"],lock=True)
-                if not current or current["price"]!=p["price"] or draft["size"] not in json.loads(current["sizes"]) or draft["color"] not in json.loads(current["colors"]):
+                if not current or current["price"]!=p["price"] or draft["size"] not in json.loads(current["sizes"]) or draft["color"] not in json.loads(current["colors"]) or not fulfillment.valid_pair(self,current["id"],draft["size"],draft["color"]):
                     return self.send(uid,"Mahsulot yoki narx o‘zgardi. Katalogdan qayta tanlang.")
                 cur = self.db.execute("INSERT INTO orders(id,uid,product,title,price,size,color,nonce,created)"
                     " VALUES(?,?,?,?,?,?,?,?,?) RETURNING id", (ref, uid, p["id"], p["title"], p["price"],
@@ -921,6 +956,7 @@ class Shop:
 
 
     def handle(self, update):
+        self._admin_screen_origin=None
         post = update.get("channel_post") or update.get("edited_channel_post")
         if post:
             if not self.sync or str(post.get("chat", {}).get("id")) != self.setting("channel_id"):

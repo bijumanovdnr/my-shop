@@ -160,8 +160,12 @@ function cartLink(items) {
   return ref.length <= 64 && /^[A-Za-z0-9_]{5,32}$/.test(config.bot ?? "") ?
     "https://t.me/" + config.bot + "?start=" + ref : null;
 }
+function validPair(p,s,c) {
+  return Boolean(p && p.sizes[s] && p.colors[c] &&
+    (!Array.isArray(p.variant_pairs) || p.variant_pairs.some(pair=>pair[0]===p.sizes[s] && pair[1]===p.colors[c])));
+}
 function cartView() {
-  const rows = cart.map(c => ({ c, p: find(c.id) })).filter(({c,p}) => p && p.sizes[c.size] && p.colors[c.color]);
+  const rows = cart.map(c => ({ c, p: find(c.id) })).filter(({c,p}) => validPair(p,c.size,c.color));
   const node = by("cart");
   const submit = by("checkout");
   const total = rows.reduce((n, {c,p}) => n + c.qty * p.price, 0);
@@ -198,6 +202,7 @@ by("checkout").addEventListener("click", e => {
 by("add").addEventListener("click", () => {
   if (!selected) return;
   const line = { id: selected.id, size: Number(by("size").value), color: Number(by("color").value), qty: 1 };
+  if (!validPair(selected,line.size,line.color)) return toast("Bu rang va o‘lcham mavjud emas.");
   const same = cart.find(x => x.id === line.id && x.size === line.size && x.color === line.color);
   if (same && same.qty === 5) return toast("Bir variantdan ko‘pi bilan 5 dona.");
   if (!same && cart.length === 4) return toast("Bir savatda ko‘pi bilan 4 ta variant.");
@@ -214,7 +219,7 @@ by("search").addEventListener("input",()=>{cancelAnimationFrame(renderFrame); re
 by("sort").addEventListener("change",render);
 by("usual-size").onchange=()=>{
   if(!selected)return;const value=by("usual-size").value;const index=selected.sizes.indexOf(value);
-  if(index>=0){by("size").value=String(index);by("size-advice").textContent=value+" mavjud. Bu tanlov, moslik kafolati emas; aniq o‘lcham jadvalini tekshiring.";}
+  if(index>=0 && !by("size").options[index].disabled){by("size").value=String(index);by("size-advice").textContent=value+" mavjud. Bu tanlov, moslik kafolati emas; aniq o‘lcham jadvalini tekshiring.";}
   else by("size-advice").textContent=value?"Bu o‘lcham mavjud emas. Taxminiy almashtirish tavsiya qilinmaydi.":"Odatdagi o‘lchamingizni tanlang." ;
 };
 by("search-form").addEventListener("submit", e => e.preventDefault());
@@ -232,7 +237,7 @@ async function load() {
     by("season-cover").alt=seasons[sk][1];
     by("season-label").textContent="DON WEAR · "+seasons[sk][0];
     products = config.products.filter(p => isId(p.id));
-    cart = cart.filter(c => { const p = find(c.id); return p && p.sizes[c.size] && p.colors[c.color]; });
+    cart = cart.filter(c => { const p = find(c.id); return validPair(p,c.size,c.color); });
     favorites = new Set([...favorites].filter(id => find(id)));
     by("demo-note").hidden = !config.demo;
     if (typeof config.channel === "string" && /^@[A-Za-z0-9_]{5,32}$/.test(config.channel)) {
@@ -417,6 +422,14 @@ positionTabs();
 const palette={qora:"#101010",oq:"#fff",kulrang:"#888",yashil:"#36824b",qizil:"#c33134","ko‘k":"#26539b","ko'k":"#26539b",kok:"#26539b",moviy:"#64bfe7",sariq:"#f5d248",bejeviy:"#d6c6a9",qumrang:"#ceac83",jigarrang:"#754125",pushti:"#e99eba",binafsha:"#8241b3",krem:"#ede1cb"};
 function syncColors(animate=true){
   const color=by("color").selectedIndex, gallery=by("gallery");
+  if (selected) {
+    const sizes=by("size");
+    Array.from(sizes.options).forEach((opt,i)=>{ opt.disabled=!validPair(selected,i,color); });
+    if (sizes.selectedIndex<0 || sizes.options[sizes.selectedIndex].disabled) {
+      sizes.selectedIndex=Array.from(sizes.options).findIndex(opt=>!opt.disabled);
+    }
+    by("add").disabled=sizes.selectedIndex<0;
+  }
   Array.from(by("swatches").children).forEach((x,i)=>x.setAttribute("aria-pressed",String(i===color)));
   const index=selected?.color_photos?.[String(color)];
   if (Number.isInteger(index) && index>=0 && index<gallery.children.length) {

@@ -77,6 +77,86 @@ class ApprovalTests(unittest.TestCase):
         self.app.publish_one(test_main.POST_NOON)
         self.assertIn('M, L',self.channel_posts()[0][1]['caption'])
 
+    def set_variants(self,options):
+        self.raw['variants']=[dict(self.raw['variants'][0],vid=f'V{i}',option=o,
+                                   photo='https://cf.cjdropshipping.com/'+o.split('-')[0]+'.jpg')
+                              for i,o in enumerate(options,1)]
+        d=json.loads(self.app.setting('cj:draft:P1'))
+        d['variants']=copy.deepcopy(self.raw['variants'])
+        d['ai']['fingerprint']=cj_ai.fingerprint(d)
+        cj_import.save_draft(self.app,d)
+        return d
+
+    def test_sparse_colors_one_listing_and_no_invalid_order(self):
+        import fulfillment
+        import web_orders
+        options=[f'{c}-{z}' for c in ('Black','Camel','Grey','White','Brown') for z in ('S','M','L','XL','2XL','3XL') if (c,z)!=('Camel','3XL')]
+        self.set_variants(options)
+        v=self.select_variant()
+        buttons=self.api.actions[-1][1]['reply_markup']['inline_keyboard']
+        self.assertEqual(sum(b['callback_data'].startswith('cjvariant:') for row in buttons for b in row),1)
+        with patch('cj_import.usd_rate',return_value='12500'):
+            self.click(1,v)
+            self.click(1,self.button())
+        self.assertEqual(self.count(),1)
+        p=self.db.execute('SELECT * FROM products').fetchone()
+        pid=p['id']
+        self.assertEqual(self.app._cj.domestic_freight.call_count,29)
+        self.assertEqual(len(json.loads(self.app.setting('variantpairs:'+str(pid)))),29)
+        self.assertEqual(fulfillment.source(self.app,pid,'S','Qora')[0]['vid'],'V1')
+        self.assertFalse(fulfillment.valid_pair(self.app,pid,'3XL','Tuya rang'))
+        self.assertRaises(ValueError,web_orders.get_items,self.app,[(pid,5,1,1)])
+        self.assertEqual(web_orders.get_items(self.app,[(pid,0,1,1)])[0]['color'],'Tuya rang')
+        n=self.click(3,'buy:'+str(pid))
+        self.click(3,f'size:{n}:5')
+        self.assertNotIn('Tuya rang',str(self.api.actions[-1][1]['reply_markup']))
+        self.click(3,f'color:{n}:1')
+        self.click(3,f'ok:{n}')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM orders').fetchone()[0],0)
+        self.app.publish_one(test_main.POST_NOON)
+        self.assertEqual(len(self.channel_posts()),1)
+        self.assertEqual(self.channel_posts()[0][0],'sendMediaGroup')
+        self.assertEqual(len(self.channel_posts()[0][1]['media']),5)
+
+    def test_old_partial_button_and_low_quota_do_not_spend(self):
+        import time
+        d=self.set_variants(['Black-M','Camel-L','Camel-XL'])
+        partial=cj_approval.token(self.app,{'kind':'variant','pid':'P1','vid':'V1','ids':['V1'],
+                     'fingerprint':d['ai']['fingerprint'],'owner':True})
+        self.click(1,'cjvariant:'+partial)
+        self.assertIn('Eski qisman',self.api.actions[-1][1]['text'])
+        self.app._cj.detail.assert_not_called()
+        self.app.set_setting('cj:all:calls',json.dumps([int(time.time())]*62))
+        self.click(1,self.select_variant())
+        self.assertTrue(self.button().startswith('cjretry:'))
+        self.app._cj.detail.assert_not_called()
+        self.app._cj.domestic_freight.assert_not_called()
+        self.assertEqual(self.count(),0)
+
+    def test_rejected_stays_hidden_and_old_buttons_are_invalid(self):
+        d=self.set_variants(['Black-M','Camel-L'])
+        v=self.select_variant()
+        reject=self.button(1,0)
+        self.click(1,reject)
+        self.assertFalse(self.app.setting('cj:draft:P1'))
+        self.assertTrue(self.app.setting('cj:rejected:P1'))
+        cj_import.save_draft(self.app,d)
+        self.assertFalse(self.app.setting('cj:draft:P1'))
+        self.click(1,v)
+        self.app._cj.detail.assert_not_called()
+        self.msg(1,'/cjreview')
+        self.assertIn('Topilgan: 0',self.api.actions[-1][1]['text'])
+
+    def test_admin_menu_replaced_and_customer_messages_preserved(self):
+        self.msg(1,'/panel')
+        old=int(self.app.setting('admin:screen'))
+        self.msg(3,'/start')
+        self.msg(1,'/cjreview')
+        self.assertNotEqual(int(self.app.setting('admin:screen')),old)
+        deleted=[p for m,p in self.api.actions if m=='deleteMessage']
+        self.assertIn({'chat_id':1,'message_id':old},deleted)
+        self.assertTrue(all(p['chat_id']==1 for p in deleted))
+
     def test_warehouse_and_price_change(self):
         v=self.select_variant()
         self.app.set_setting('cj:warehouse','off')
@@ -165,8 +245,9 @@ class ApprovalTests(unittest.TestCase):
             self.assertEqual(len(ids),4)
             self.click(1,ids[0])
             self.click(1,self.button(1,0)) # Reject; still has next in original traversal.
-            self.assertIn('Siz rad etgansiz',self.api.actions[-1][1]['caption'])
-            nav=self.api.actions[-1][1]['reply_markup']['inline_keyboard'][-1][-1]['callback_data']
+            self.assertIn('Topilgan: 3',self.api.actions[-1][1]['text'])
+            self.assertFalse(self.app.setting('cj:draft:P1'))
+            nav=self.button()
             self.click(1,nav)
             self.assertIn('25/100',self.api.actions[-1][1]['caption'])
             variant=self.button()
@@ -199,7 +280,7 @@ class ApprovalTests(unittest.TestCase):
             self.assertEqual(self.app._cj.domestic_freight.call_count,20)
             self.assertEqual(self.count(),0)
             self.assertEqual(self.app.setting('cj:draft:P1'),existing)
-            self.assertEqual(len([x for x in self.api.actions if x[0]=='sendPhoto']),9)
+            self.assertEqual(len([x for x in self.api.actions if x[0]=='sendPhoto']),10)
             ok=self.button()
             self.click(2,ok)
             self.assertEqual(self.count(),0)

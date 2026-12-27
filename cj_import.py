@@ -307,7 +307,33 @@ class Client:
                 "option":text(v.get("variantKey") or v.get("variantNameEn"),100),"cn_zero":zero}
         return {"availability":"found","variants":result}
 
+def prune_drafts(shop,now):
+    """Discard expired/rejected temporary state, preserving rejection markers and sales."""
+    report=json.loads(shop.setting("cj:batch","{}"))
+    removed=set()
+    with shop.db:
+        for row in shop.db.execute("SELECT key,value FROM settings WHERE key LIKE 'cj:draft:%'").fetchall():
+            pid=row["key"][len("cj:draft:"):]
+            d=json.loads(row["value"])
+            if shop.setting("cj:rejected:"+pid) or (d.get("updated") and d["updated"]<=now-DRAFT_RETENTION):
+                shop.db.execute("DELETE FROM settings WHERE key=?",(row["key"],))
+                removed.add(pid)
+        products=report.get("products",{})
+        keep={pid:n for pid,n in products.items() if pid not in removed and not shop.setting("cj:rejected:"+pid)}
+        if keep!=products:
+            report["products"]=keep
+            shop.db.execute("UPDATE settings SET value=? WHERE key='cj:batch'",(json.dumps(report),))
+        for row in shop.db.execute("SELECT key,value FROM settings WHERE key LIKE 'cj:approval:%'").fetchall():
+            q=json.loads(row["value"])
+            if q.get("expires",0)<now or (q.get("pid") and shop.setting("cj:rejected:"+q["pid"])) or any(x.get("pid") and shop.setting("cj:rejected:"+x["pid"]) for x in q.get("items",[])):
+                shop.db.execute("DELETE FROM settings WHERE key=?",(row["key"],))
+        group=json.loads(shop.setting("cj:group","[]"))
+        valid=[x for x in group if shop.setting("cj:approval:"+str(x))]
+        if valid!=group:
+            shop.db.execute("UPDATE settings SET value=? WHERE key='cj:group'",(json.dumps(valid),))
+
 def save_draft(shop,data):
+    if shop.setting("cj:rejected:"+data["pid"]): return
     shop.set_setting("cj:draft:"+data["pid"],json.dumps(data,ensure_ascii=False))
     shop.set_setting("cj:last",data["pid"])
 
@@ -477,6 +503,7 @@ def rank_search_hits(items,term,selected,previous,config=None,fx=None):
     return sorted(items[:MAX_LIST_RESULTS],key=rank)
 
 def batch(store, client, now):
+    prune_drafts(store,now)
     if store.setting("cj:enabled","on") != "on":
         return
     if int(store.setting("cj:next","0")) > now:
@@ -557,7 +584,7 @@ def batch(store, client, now):
     retained={}
     if previous.get("season")==selected:
         for pid in previous.get("products",{}):
-            if pid in fresh: continue
+            if pid in fresh or store.setting("cj:rejected:"+pid): continue
             d=json.loads(store.setting("cj:draft:"+pid,"{}"))
             if d.get("updated",0)>now-DRAFT_RETENTION and d.get("season")==selected and cj_ai.matches(d,store):
                 retained[pid]=d
@@ -587,11 +614,11 @@ def batch(store, client, now):
             d["ai"]=old["ai"]
         save_draft(store,d)
     for d in retained.values():
-        if d.get("ai"): store.set_setting("cj:draft:"+d["pid"],json.dumps(d,ensure_ascii=False))
+        if d.get("ai"): save_draft(store,d)
     if cj_ai.season(store)!=selected or cj_ai.audience(store)!=audience: return
     # Prioritize valid, ready reviews; retain unreviewed drafts for later budget slots.
     ordered=sorted(drafts.values(),key=lambda d:(bool(d.get("ai",{}).get("score",0)>=70),d.get("updated",0)),reverse=True)[:MAX_RETAINED_DRAFTS]
-    collected={d["pid"]:len(d["variants"]) for d in ordered}
+    collected={d["pid"]:len(d["variants"]) for d in ordered if not store.setting("cj:rejected:"+d["pid"])}
     store.set_setting("cj:batch",json.dumps({"season":selected,"audience":audience,"time":now,"fx":fx,"tariff":tariff,"products":collected,"reviewed":reviewed,"new_products":len(fresh),"searched":sum(len(items) for _,items in hits),"monitored":len(monitored)}))
     schedule_result()
     LOG.info("CJ batch OK products=%s variants=%s new=%s reviewed=%s monitored=%s searched=%s quota_blocked=%s exchange=%s priced=%s",
@@ -600,6 +627,7 @@ def batch(store, client, now):
 
 def review_queue(store,now,client=None):
     """Review existing drafts independently of the CJ search schedule."""
+    prune_drafts(store,now)
     import cj_ai
     import cj_approval
     import cj_safety
@@ -627,9 +655,9 @@ def review_queue(store,now,client=None):
         if d.get("ai",{}).get("fingerprint")==cj_ai.fingerprint(d):
             # Do not overwrite a concurrent manual draft refresh.
             current=json.loads(store.setting("cj:draft:"+d["pid"],"{}"))
-            if current and cj_ai.fingerprint(current)==cj_ai.fingerprint(d):
+            if current and not store.setting("cj:rejected:"+d["pid"]) and cj_ai.fingerprint(current)==cj_ai.fingerprint(d):
                 current["ai"]=d["ai"]
-                store.set_setting("cj:draft:"+d["pid"],json.dumps(current,ensure_ascii=False))
+                save_draft(store,current)
     return reviewed
 
 
@@ -649,7 +677,7 @@ def notify_results(store, api, admin, found=0, reviewed=0, now=None):
     if int(pending.get("retry_at",0))>now:
         return False
     try:
-        api.call("sendMessage",chat_id=admin,
+        result=api.call("sendMessage",chat_id=admin,
                  text=f"🤖 DON WEAR: {pending.get('found',0)} ta yangi mahsulot topildi, {pending.get('reviewed',0)} ta AI bahosini oldi. Barcha saqlangan mahsulotlarni ko‘ring va o‘zingiz tanlang. Hech narsa e’lon qilinmadi.",
                  reply_markup={"inline_keyboard":[[{"text":"✨ AI tavsiyalari","callback_data":"manage:14"}]]})
     except Exception as exc:
@@ -661,6 +689,12 @@ def notify_results(store, api, admin, found=0, reviewed=0, now=None):
         store.set_setting(RESULT_NOTICE_KEY,json.dumps(pending))
         LOG.warning("CJ results notification pending: %s",type(exc).__name__)
         return False
+    if isinstance(result,dict) and type(result.get("message_id")) is int:
+        previous=store.setting("cj:results:message")
+        store.set_setting("cj:results:message",result["message_id"])
+        if previous.isdigit() and int(previous)!=result["message_id"]:
+            try: api.call("deleteMessage",chat_id=admin,message_id=int(previous))
+            except Exception: pass
     store.set_setting(RESULT_NOTICE_KEY,"{}")
     LOG.info("CJ results notification sent found=%s reviewed=%s",pending.get("found",0),pending.get("reviewed",0))
     return True
@@ -709,6 +743,7 @@ def startup_probe(db_url, api=None, admin=None):
     while True:
         try:
             store=Store()
+            prune_drafts(store,int(time.time()))
             previous=store.setting("cj:batch")
             LOG.info("CJ scheduled check enabled=%s next=%s",store.setting("cj:enabled","on")=="on",
                      store.setting("cj:next","0"))

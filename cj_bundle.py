@@ -85,12 +85,17 @@ def resolve(shop,items,client,config,fx):
 def quote(shop,ident,client):
     q=ap.get_token(shop,ident,'look'); config=ap.tariff(shop); fx=cj.usd_rate()
     items,total,discount=resolve(shop,q['items'],client,config,fx)
-    for item in items:
-        response=shop.api.call('sendPhoto',chat_id=shop.admin,photo=item['variant']['photo'],
-            caption=item['title']+'\nCJ ichki: $'+item['freight']['usd']+' · '+item['freight']['method']+'\nAlohida: '+shop.money(item['price']))
-        photos=response.get('photo') or []
-        if not photos or not photos[-1].get('file_id'): raise cj.CJError('Rasm saqlanmadi.')
-        item['photo']=photos[-1]['file_id']
+    temporary=[]
+    try:
+        for item in items:
+            response=shop.api.call('sendPhoto',chat_id=shop.admin,photo=item['variant']['photo'],
+                caption=item['title']+'\nCJ ichki: $'+item['freight']['usd']+' · '+item['freight']['method']+'\nAlohida: '+shop.money(item['price']))
+            if response.get('message_id'): temporary.append(response['message_id'])
+            photos=response.get('photo') or []
+            if not photos or not photos[-1].get('file_id'): raise cj.CJError('Rasm saqlanmadi.')
+            item['photo']=photos[-1]['file_id']
+    finally:
+        for message_id in temporary: shop.remove_admin_message(message_id)
     t=ap.token(shop,{'kind':'lookquote','items':items,'tariff':config,'fx':fx,'total':total,'price':discount})
     return shop.send(shop.admin,'✨ To‘liq obraz · '+str(len(items))+' aniq variant\n'+ '\n'.join(x['title']+' — '+shop.money(x['price']) for x in items)+
         '\n\nDonalab: '+shop.money(total)+'\nKomplekt (−5%): '+shop.money(discount)+'\nO‘lchamlar va narxlarni tekshiring. Tasdiqlasangiz to‘plam hamda tarkibidagi alohida mahsulot sayt va kanalga chiqadi. Hech qanday xarid/to‘lov bajarilmaydi.',
