@@ -1,8 +1,9 @@
 name: DON WEAR scheduled product posts
 on:
   schedule:
-    # UTC+5 (Tashkent): 12:00, 17:00, 20:00.
-    - cron: '0 7,12,15 * * *'
+    # UTC+5 (Tashkent): 05:57, 11:57, 16:57, 17:57, 19:57, 23:57.
+    # Wake before 12:00, 17:00, 20:00 posts and six-hour CJ review slots.
+    - cron: '57 0,6,11,12,14,18 * * *'
   workflow_dispatch:
 permissions: {}
 concurrency:
@@ -11,7 +12,19 @@ concurrency:
 jobs:
   scheduled-posts:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
-      - name: Wake the shop for its scheduled publishing slot
-        run: curl --fail --silent --show-error --max-time 120 --output /dev/null https://donwear-v3-preview.onrender.com/healthz
+      - name: Wake shop and verify readiness
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if body="$(curl --fail --silent --show-error --connect-timeout 15 --max-time 75 https://donwear-v3-preview.onrender.com/healthz)" && [[ "$body" == "ok" ]]; then
+              echo "DON WEAR is ready (attempt $attempt)"
+              exit 0
+            fi
+            echo "Shop not ready (attempt $attempt)"
+            if [[ "$attempt" != 3 ]]; then sleep 8; fi
+          done
+          echo "::error::DON WEAR was not ready after three bounded attempts."
+          exit 1
