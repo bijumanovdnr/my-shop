@@ -574,8 +574,9 @@ def startup_probe(db_url, api=None, admin=None):
                 LOG.warning("CJ search failed: %s",type(exc).__name__)
             current=store.setting("cj:batch")
             reviewed=json.loads(current or "{}").get("reviewed",0) if current!=previous else review_queue(store,int(time.time()))
-            if api and admin and reviewed:
-                api.call("sendMessage",chat_id=admin,text=f"🤖 DON WEAR: {reviewed} ta yangi mahsulot AI bahosini oldi. Tavsiyalar bo‘limida ko‘ring. Hech narsa e’lon qilinmadi.",reply_markup={"inline_keyboard":[[{"text":"✨ AI tavsiyalari","callback_data":"manage:14"}]]})
+            found=json.loads(current or "{}").get("new_products",0) if current!=previous else 0
+            if api and admin and (reviewed or found):
+                api.call("sendMessage",chat_id=admin,text=f"🤖 DON WEAR: {found} ta yangi mahsulot topildi, {reviewed} ta AI bahosini oldi. Barcha saqlangan mahsulotlarni ko‘ring va o‘zingiz tanlang. Hech narsa e’lon qilinmadi.",reply_markup={"inline_keyboard":[[{"text":"✨ AI tavsiyalari","callback_data":"manage:14"}]]})
         except Exception as exc:
             LOG.warning("CJ batch failed: %s", type(exc).__name__)
         finally:

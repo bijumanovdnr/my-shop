@@ -569,7 +569,7 @@ class Shop:
             if uid != self.admin: return
             import cj_approval
             return cj_approval.list_reviews(self,num)
-        if action in ("cjview", "cjvariant", "cjretry", "cjapprove", "cjreject", "cjcancel", "cjsave", "cjgroup", "cjclear", "cjlook", "cjlookok"):
+        if action in ("cjview", "cjvariant", "cjretry", "cjapprove", "cjreject", "cjrestore", "cjcancel", "cjsave", "cjgroup", "cjclear", "cjlook", "cjlookok"):
             if uid != self.admin: return
             import cj_approval
             return cj_approval.callback(self,action,num,extras,update["update_id"])

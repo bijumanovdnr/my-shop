@@ -142,6 +142,48 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(self.count(),0)
 
 
+    def test_all_found_owner_review_without_api_and_low_score_approval(self):
+        original=json.loads(self.app.setting('cj:draft:P1'))
+        def add(pid, score, option='Black-M'):
+            d=copy.deepcopy(original)
+            d['pid']=pid
+            d['variants'][0].update(vid='V'+pid[1:],option=option)
+            if score is None: d.pop('ai')
+            else: d['ai'].update(score=score,fingerprint=cj_ai.fingerprint(d))
+            cj_import.save_draft(self.app,d)
+            return d
+        low=add('P2',25)
+        add('P3',None)
+        add('P4',None,'Unknown')
+        self.app.set_setting('cj:batch',json.dumps({'season':'winter','products':{f'P{i}':1 for i in range(1,5)}}))
+        with patch('cj_ai.Client.generate',side_effect=AssertionError('No AI browsing')):
+            self.msg(1,'/cjreview')
+            self.assertIn('Topilgan: 4',self.api.actions[-1][1]['text'])
+            self.assertIn('Tavsiya: 1',self.api.actions[-1][1]['text'])
+            buttons=self.api.actions[-1][1]['reply_markup']['inline_keyboard']
+            ids=[r[0]['callback_data'] for r in buttons if r[0]['callback_data'].startswith('cjview:')]
+            self.assertEqual(len(ids),4)
+            self.click(1,ids[0])
+            self.click(1,self.button(1,0)) # Reject; still has next in original traversal.
+            self.assertIn('Siz rad etgansiz',self.api.actions[-1][1]['caption'])
+            nav=self.api.actions[-1][1]['reply_markup']['inline_keyboard'][-1][-1]['callback_data']
+            self.click(1,nav)
+            self.assertIn('25/100',self.api.actions[-1][1]['caption'])
+            variant=self.button()
+            self.click(1,ids[2])
+            self.assertIn('AI bahosi mavjud emas',self.api.actions[-1][1]['caption'])
+            self.click(1,ids[3])
+            self.assertIn('Aniq variant yo‘q',self.api.actions[-1][1]['caption'])
+            self.assertEqual(self.button(),'manage:56')
+            self.app._cj.detail.assert_not_called()
+            self.app._cj.domestic_freight.assert_not_called()
+            self.assertEqual(self.count(),0)
+            self.raw={k:low[k] for k in ('pid','title','variants')}
+            with patch('cj_import.usd_rate',return_value='12500'):
+                self.click(1,variant)
+                self.click(1,self.button())
+            self.assertEqual(self.count(),1)
+
     def test_manual_link_all_variants_gallery_and_confirmation(self):
         url='https://cjdropshipping.com/product/lapel-polo-sweater-mens-loose-sweater-p-P1.html?share=1'
         self.raw['title']='Lapel Polo Sweater Mens Loose Sweater'
