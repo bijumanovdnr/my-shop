@@ -476,7 +476,7 @@ class Shop:
                 self.ask_pending.add(uid)
                 return self.send(uid, "Savolingizni yozib yuboring. Inshaalloh, do‘konimiz imkon qadar tez javob beradi. 🤍", reply_markup=self.keys((self.button("‹ Menyu", "menu:0"),)))
             return
-        if action in ("awcat","awskip","awphotos","awreset","awconfirm"):
+        if action in ("awcat","awskip","awphotos","awreset","awconfirm","awweight","awauto","awweightback"):
             if uid != self.admin: return
             return admin_ui.wizard_callback(self,action,int(value),extras,update["update_id"])
         if action.startswith("a") and action in ("aprods","aorders","aprod","aorder","astatus","acost","aprice","asale","aphoto","ahide","ahideok","acjref","acjtrack","acjcost","apay","apayok","aresume","aresumeok","acolors","acolor","acolorpage","acolorsave"):
