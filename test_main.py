@@ -319,6 +319,64 @@ class ShopTest(unittest.TestCase):
         self.assertEqual(self.app.add_wizard["stage"],"sizes")
         self.assertEqual(self.app.setting("cj:ai:requests","[]"),"[]")
 
+    def test_pinduoduo_weight_estimates(self):
+        from admin_ui import pinduoduo_estimated_grams
+        cases={"Futbolka":350,"Polo":400,"Klassik shim":700,"Oversize shim":900,
+               "Polo sviter":800,"Xudi":1000,"Qishki kurtka":1600,"Palto":2100,
+               "Noma’lum mahsulot":1000}
+        for title,grams in cases.items():
+            with self.subTest(title=title):
+                self.assertEqual(pinduoduo_estimated_grams(title),grams)
+
+    def test_pinduoduo_reweight_before_save_without_api(self):
+        import json
+        from unittest.mock import patch
+        self.app.set_setting("cj:cargo:rate","9.49")
+        self.app.set_setting("cj:margin","20")
+        nonce=self.click(1,"manage:56")
+        self.msg(1,"Pinduoduo")
+        self.msg(1,"Erkaklar oversize shim")
+        self.assertIn("900 g",self.api.actions[-1][1]["text"])
+        with patch("admin_ui.currency_rates",return_value={"CNY":"1700","USD":"12000"}):
+            self.msg(1,"39.8")
+        w=self.app.add_wizard
+        original=w["quote"]["sale"]
+        self.assertIn(f"awweight:{nonce}",str(self.api.actions[-1]))
+        self.click(4,f"awweight:{nonce}")
+        self.assertEqual(w["stage"],"sizes")
+        with patch("admin_ui.currency_rates",side_effect=AssertionError("unexpected network")):
+            self.click(1,f"awweight:{nonce}")
+            self.msg(1,"0")
+            self.assertEqual(w["stage"],"pdd_weight")
+            self.assertEqual(w["quote"]["grams"],"900")
+            self.msg(1,"700")
+            self.assertEqual(w["stage"],"sizes")
+            self.assertEqual(w["quote"]["grams"],"700")
+            self.assertFalse(w["quote"]["weight_estimated"])
+            self.assertLess(w["quote"]["sale"],original)
+            self.msg(1,"M,L")
+            self.msg(1,"Qora")
+            self.click(1,f"awcat:{nonce}:1")
+            self.msg(1,"",photo=True)
+            self.click(1,f"awphotos:{nonce}")
+            self.assertEqual(w["stage"],"confirm")
+            self.click(1,f"awweight:{nonce}")
+            self.click(1,f"awweightback:{nonce}")
+            self.assertEqual(w["quote"]["grams"],"700")
+            self.click(1,f"awweight:{nonce}")
+            self.click(1,f"awauto:{nonce}")
+            self.assertEqual(w["quote"]["sale"],original)
+            self.assertTrue(w["quote"]["weight_estimated"])
+            self.assertEqual(w["stage"],"confirm")
+            self.click(1,f"awweight:{nonce}")
+            self.msg(1,"1100")
+            self.assertGreater(w["quote"]["sale"],original)
+            self.assertEqual(w["photo"],"test-file-id")
+            self.click(1,f"awconfirm:{nonce}")
+        self.assertEqual(self.app.product(1)["price"],w["quote"]["sale"])
+        self.assertEqual(json.loads(self.app.setting("manual:supplier:1"))["quote"]["grams"],"1100")
+        self.assertEqual(self.app.setting("cj:ai:requests","[]"),"[]")
+
     def test_manual_import_override_fee_tariff_and_margin(self):
         import admin_ui
         import cj_import
