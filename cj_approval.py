@@ -157,7 +157,7 @@ def list_reviews(shop,page=0):
     filtered=len(rows)-len(ready)
     summary=f"Topilgan: {len(rows)} · AI baholagan: {scored}\nTavsiya: {len(ready)} · Komplekt: {len(looks)}\nAI baholanmagan: {pending} · Boshqa holatlar: {filtered}\nAI limiti: {cj_ai.budget_status(shop,now)}"
     if report.get('searched') is not None: summary+=f"\nOxirgi CJ qidiruv ro‘yxati: {report['searched']} ta natija; yuklangan qoralamalarning hammasi ko‘rsatiladi."
-    summary+='\n'+cj_ai.status_line(shop,now)
+    summary+='\n'+cj_ai.status_line(shop,now)+"\n\n📊 Bepul limitlar\n"+cj.limit_status(shop,now)
     if not ready: summary+='\nAI bo‘yicha tayyor tavsiya yo‘q.'
     if rows:
         summary+=f"\nSahifa {page+1}/{pages} · Har bir mahsulotni ochib, keyingisiga o‘ting. 150–350 ming so‘mlik taxminiy narx ustuvor; qimmatlari ham ko‘rinadi. Ko‘rish bepul API limitini sarflamaydi."
