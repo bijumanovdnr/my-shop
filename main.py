@@ -24,8 +24,19 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 
 LOG = logging.getLogger("donwear")
+POST_HOURS = (12, 17, 20)
+POST_TZ = timezone(timedelta(hours=5))  # Asia/Tashkent
+
+
+def channel_post_slot(now):
+    """One product per local hourly slot, never catch up missed slots."""
+    local = datetime.fromtimestamp(now, POST_TZ)
+    if local.hour not in POST_HOURS:
+        return None
+    return local.strftime("channel:slot:%Y-%m-%d:%H")
 STATUSES = {"yangi": "Yangi", "qabul": "Tasdiqlandi", "yolda": "Yo‘lda",
             "tayyor": "Yetkazishga tayyor", "yetkazildi": "Yetkazildi", "bekor": "Bekor qilindi"}
 NEXT = {"yangi": {"qabul", "bekor"}, "qabul": {"yolda", "bekor"},
@@ -751,7 +762,7 @@ class Shop:
             self.sync = True
             self.set_setting("channel_id", cid)
             self.set_setting("autopost", "on")
-            return self.send(self.admin, "Yoqildi. Endi siz qo‘shgan va tasdiqlagan mahsulotlar kanalga chiqadi.")
+            return self.send(self.admin, "Yoqildi. Tasdiqlangan mahsulotlar navbat bilan 12:00, 17:00 va 20:00 (Toshkent) da chiqadi. Kuniga ko‘pi bilan 3 ta; qolgani ertaga.")
         if cmd in ("/add", "_channel"):
             parts = [line.strip() for line in arg.splitlines() if line.strip()]
             if (len(parts) not in (4, 5) or not 1 <= len(parts[0]) <= 85
@@ -816,8 +827,8 @@ class Shop:
             return self.orders(self.admin, admin=True)
         if cmd == "/posts":
             rows = self.db.execute("SELECT id,title,post FROM products ORDER BY id DESC LIMIT 15").fetchall()
-            return self.send(self.admin, "\n".join(f"#{p['id']} {p['title']}: {p['post']}" for p in rows)
-                             or "Hali mahsulot yo‘q.")
+            return self.send(self.admin, "📅 12:00 · 17:00 · 20:00 (Toshkent)\nKuniga 3 tagacha, ortig‘i ertangi navbatga.\n\n"+("\n".join(f"#{p['id']} {p['title']}: {p['post']}" for p in rows)
+                             or "Hali mahsulot yo‘q."))
         if cmd in ("/retry", "/markposted"):
             if not re.fullmatch(r"[0-9]{1,18}", arg):
                 return self.send(self.admin, f"Ishlatish: {cmd} 12")
@@ -1098,6 +1109,9 @@ class Shop:
         now = int(time.time()) if now is None else now
         if (self.relay and not self.sync) or (self.trial and not self.sync) or self.setting("autopost") != "on":
             return
+        slot = channel_post_slot(now)
+        if not slot or self.setting(slot):
+            return
         row = self.db.execute("SELECT * FROM products WHERE active=1 AND paused=0 AND post='queued' AND post_at<=? "
                               "ORDER BY id LIMIT 1", (now,)).fetchone()
         if not row:
@@ -1107,6 +1121,10 @@ class Shop:
         if not re.fullmatch(r"-[0-9]{1,20}", cid):
             return
         with self.db:
+            # The unique persisted slot claim is atomic across workers and restarts.
+            reservation=self.db.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING",
+                                        (slot,str(row["id"])))
+            if reservation.rowcount!=1: return
             claim=self.db.execute("UPDATE products SET post='sending' WHERE id=? AND active=1 AND paused=0 AND post='queued'", (row["id"],))
             if claim.rowcount!=1: return
         try:
@@ -1116,6 +1134,7 @@ class Shop:
                 if exc.code == 429:
                     self.db.execute("UPDATE products SET post='queued',post_at=? WHERE id=?",
                                     (now + max(60, int(exc.retry_after or 0)), row["id"]))
+                    self.db.execute("DELETE FROM settings WHERE key=? AND value=?", (slot,str(row["id"])))
                 else:
                     self.db.execute("UPDATE products SET post='check' WHERE id=?", (row["id"],))
             if exc.code != 429:
@@ -1249,13 +1268,13 @@ def main():
                         db.execute("DELETE FROM telegram_inbox WHERE payload IS NULL AND received<?",(now-telegram_webhook.MAX_AGE,))
                         fulfillment.remind(shop,now)
                     shop.publish_one()
-                    queued=db.execute("SELECT 1 FROM products WHERE active=1 AND paused=0 AND post='queued' AND post_at<=? LIMIT 1",(now,)).fetchone()
+                    # Future-slot queues must not cause a busy loop or repeated DB requests.
                 except Exception as exc:
                     LOG.warning("Webhook worker temporarily unavailable: %s",type(exc).__name__)
-                    more=queued=False
+                    more=False
                 finally:
                     db.close()
-                if not more and not queued:
+                if not more:
                     inbox.wake.wait(120)
             return
         pending = True

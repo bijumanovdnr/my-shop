@@ -57,8 +57,8 @@ class ApprovalTests(unittest.TestCase):
         row=self.db.execute('SELECT * FROM products').fetchone()
         self.assertEqual((row['price'],row['post'],json.loads(row['sizes']),json.loads(row['colors'])),(280000,'queued',['M'],['Qora']))
         self.assertEqual(self.app.setting('description:'+str(row['id'])),'Minimalistik bichim.')
-        self.app.publish_one()
-        self.app.publish_one()
+        self.app.publish_one(test_main.POST_NOON)
+        self.app.publish_one(test_main.POST_NOON)
         self.assertEqual(len(self.channel_posts()),1)
         self.assertIn('Minimalistik bichim.',self.channel_posts()[0][1]['caption'])
     def test_coat_all(self):
@@ -74,7 +74,7 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(self.count(),1)
         pid=self.db.execute('SELECT id FROM products').fetchone()[0]
         self.assertEqual(fulfillment.source(self.app,pid,'L','Tuya rang')[0]['vid'],'V4')
-        self.app.publish_one()
+        self.app.publish_one(test_main.POST_NOON)
         self.assertIn('M, L',self.channel_posts()[0][1]['caption'])
 
     def test_warehouse_and_price_change(self):
@@ -170,7 +170,7 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(len(json.loads(row['sizes'])),5)
         self.assertEqual(len(json.loads(self.app.setting('gallery:'+str(row['id'])))),8)
         self.assertEqual(len(self.channel_posts()),0)
-        self.app.publish_one()
+        self.app.publish_one(test_main.POST_NOON)
         self.assertEqual(len(self.channel_posts()),1)
         method,post=self.channel_posts()[0]
         self.assertEqual(method,'sendMediaGroup')

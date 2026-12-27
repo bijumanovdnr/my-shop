@@ -73,7 +73,7 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(len(meta['component_ids']),3)
         self.msg(1,'/price '+str(meta['component_ids'][0])+' 100000')
         self.assertIn('Avval to‘plamni',self.api.actions[-1][1]['text'])
-        for _ in range(4): self.app.publish_one()
+        for offset in (0,5*3600,8*3600,86400): self.app.publish_one(ap_tests.test_main.POST_NOON+offset)
         self.assertEqual(len(self.channel_posts()),4)
         self.assertIn('To‘plam chegirmasi: 5%',self.channel_posts()[-1][1]['caption'])
 

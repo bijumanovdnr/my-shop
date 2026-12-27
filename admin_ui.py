@@ -71,6 +71,7 @@ def menu(shop, section=0):
     elif section == 28:
         enabled = shop.setting("autopost") == "on"
         desc += "\n\nAvtomatik post: " + ("yoqilgan" if enabled else "o‘chirilgan")
+        desc += "\n📅 Har kuni 12:00, 17:00, 20:00 (Toshkent) · 3 tagacha mahsulot. Qolgani navbatda; o‘tgan vaqtlar birdaniga to‘ldirilmaydi."
         rows = [(key("📋 E’lonlar holati", 3),),
                 (key("Avtopostni o‘chirish" if enabled else "Avtopostni yoqish", 40 if enabled else 39),)]
     else:

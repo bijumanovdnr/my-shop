@@ -3,6 +3,9 @@ import unittest
 
 from main import Shop, TelegramError, configure_bot
 
+# 12:00 Tashkent on a fixed date (07:00 UTC).
+POST_NOON = 1798354800  # 2026-12-27 07:00 UTC
+
 
 class FakeTelegram:
     def __init__(self):
@@ -58,8 +61,8 @@ class ShopTest(unittest.TestCase):
     def test_customer_flow_from_channel_to_order_and_status(self):
         self.msg(1, "/autopost on")
         self.add(photo=True)
-        self.app.publish_one()
-        self.app.publish_one()
+        self.app.publish_one(POST_NOON)
+        self.app.publish_one(POST_NOON)
         [(method, post)] = self.channel_posts()
         self.assertEqual(method, "sendPhoto")
         self.assertEqual(post["photo"], "test-file-id")
@@ -131,7 +134,7 @@ class ShopTest(unittest.TestCase):
         self.app.set_setting("autopost", "on")
         with self.db:
             self.db.execute("UPDATE products SET post='queued'")
-        self.app.publish_one()
+        self.app.publish_one(POST_NOON)
         self.assertEqual(self.channel_posts(), [])
         self.msg(4, "/start w1_1-0-0-1")
         self.click(4, "buy:1")
@@ -351,19 +354,47 @@ class ShopTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM products").fetchone()[0], 0)
         self.msg(4, "/autopost on")
         self.add()
-        self.app.publish_one()
+        self.app.publish_one(POST_NOON)
         self.assertEqual(self.channel_posts(), [])
         self.api.can_post = False
         self.msg(1, "/autopost on")
         self.assertEqual(self.app.setting("autopost"), "")
         self.assertIn("Post joylash", self.api.actions[-1][1]["text"])
 
+    def test_three_scheduled_posts_then_tomorrow_no_catchup(self):
+        self.msg(1, "/autopost on")
+        for _ in range(5):
+            self.add()
+        self.app.publish_one(POST_NOON-1)
+        self.assertEqual(len(self.channel_posts()),0)
+        for offset, expected in ((0,1),(1,1),(5*3600,2),(5*3600+60,2),(8*3600,3),(8*3600+60,3),(9*3600,3)):
+            self.app.publish_one(POST_NOON+offset)
+            self.assertEqual(len(self.channel_posts()),expected)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM products WHERE post='queued'").fetchone()[0],2)
+        reloaded=Shop(self.db,self.api,1,"@test_channel","DonWearTestBot")
+        reloaded.publish_one(POST_NOON+8*3600+120)
+        self.assertEqual(len(self.channel_posts()),3)
+        reloaded.publish_one(POST_NOON+86400)
+        self.assertEqual(len(self.channel_posts()),4)
+        reloaded.publish_one(POST_NOON+86400+5*3600)
+        self.assertEqual(len(self.channel_posts()),5)
+
+    def test_missed_slot_does_not_send_multiple(self):
+        self.msg(1, "/autopost on")
+        for _ in range(4):
+            self.add()
+        self.app.publish_one(POST_NOON+2*3600)
+        self.assertEqual(len(self.channel_posts()),0)
+        self.app.publish_one(POST_NOON+5*3600+60)
+        self.app.publish_one(POST_NOON+5*3600+120)
+        self.assertEqual(len(self.channel_posts()),1)
+
     def test_failure_does_not_duplicate_an_ambiguous_public_post(self):
         self.msg(1, "/autopost on")
         self.add()
         self.api.fail = TelegramError()
-        self.app.publish_one(100)
-        self.app.publish_one(200)
+        self.app.publish_one(POST_NOON)
+        self.app.publish_one(POST_NOON+100)
         self.assertEqual(len(self.channel_posts()), 1)
         self.assertEqual(self.db.execute("SELECT post FROM products").fetchone()[0], "check")
         self.msg(1, "/markposted 1")
@@ -373,12 +404,12 @@ class ShopTest(unittest.TestCase):
         self.msg(1, "/autopost on")
         self.add()
         self.api.fail = TelegramError(429, 90)
-        self.app.publish_one(100)
+        self.app.publish_one(POST_NOON)
         self.api.fail = None
-        self.app.publish_one(189)
+        self.app.publish_one(POST_NOON+89)
         self.assertEqual(len(self.channel_posts()), 1)
         self.msg(1, "/autopost off")
-        self.app.publish_one(200)
+        self.app.publish_one(POST_NOON+100)
         self.assertEqual(len(self.channel_posts()), 1)
         self.assertEqual(self.db.execute("SELECT post FROM products").fetchone()[0], "off")
 
@@ -388,7 +419,7 @@ class ShopTest(unittest.TestCase):
         with self.db:
             self.db.execute("UPDATE products SET post='sending'")
         reloaded = Shop(self.db, self.api, 1, "@test_channel", "DonWearTestBot")
-        reloaded.publish_one()
+        reloaded.publish_one(POST_NOON)
         self.assertEqual(self.db.execute("SELECT post FROM products").fetchone()[0], "check")
         self.assertEqual(self.channel_posts(), [])
 
@@ -438,10 +469,10 @@ class RelayTest(unittest.TestCase):
         self.app.handle(dict(edited_channel_post=post,update_id=13))
         self.assertEqual(self.app.product(12)["price"],60000)
         self.assertIsNone(self.app.product(13))
-        self.app.publish_one()
+        self.app.publish_one(POST_NOON)
         self.assertFalse(ShopTest.channel_posts(self))
         self.add()
-        self.app.publish_one()
+        self.app.publish_one(POST_NOON)
         self.assertEqual(len(ShopTest.channel_posts(self)),1)
         self.msg(1,"/price 2 45000")
         self.assertEqual(self.app.product(2)["price"],45000)
