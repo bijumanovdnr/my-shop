@@ -1,0 +1,17 @@
+name: DON WEAR scheduled product posts
+on:
+  schedule:
+    # UTC+5 (Tashkent): 12:00, 17:00, 20:00.
+    - cron: '0 7,12,15 * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: donwear-scheduled-posts
+  cancel-in-progress: false
+jobs:
+  scheduled-posts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Wake the shop for its scheduled publishing slot
+        run: curl --fail --silent --show-error --max-time 120 --output /dev/null https://donwear-v3-preview.onrender.com/healthz
