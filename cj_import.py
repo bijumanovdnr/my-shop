@@ -532,6 +532,39 @@ def review_queue(store,now,client=None):
     return reviewed
 
 
+RESULT_NOTICE_KEY = "cj:results:pending"
+
+
+def notify_results(store, api, admin, found=0, reviewed=0, now=None):
+    """Persist owner-only results until Telegram acknowledges delivery."""
+    now=int(time.time()) if now is None else now
+    pending=json.loads(store.setting(RESULT_NOTICE_KEY,"{}"))
+    if found or reviewed:
+        pending["found"]=int(pending.get("found",0))+int(found)
+        pending["reviewed"]=int(pending.get("reviewed",0))+int(reviewed)
+        store.set_setting(RESULT_NOTICE_KEY,json.dumps(pending))
+    if not api or not admin or not (pending.get("found") or pending.get("reviewed")):
+        return False
+    if int(pending.get("retry_at",0))>now:
+        return False
+    try:
+        api.call("sendMessage",chat_id=admin,
+                 text=f"🤖 DON WEAR: {pending.get('found',0)} ta yangi mahsulot topildi, {pending.get('reviewed',0)} ta AI bahosini oldi. Barcha saqlangan mahsulotlarni ko‘ring va o‘zingiz tanlang. Hech narsa e’lon qilinmadi.",
+                 reply_markup={"inline_keyboard":[[{"text":"✨ AI tavsiyalari","callback_data":"manage:14"}]]})
+    except Exception as exc:
+        # A failed delivery must not discard results. Respect Telegram retry_after.
+        delay=max(900,int(getattr(exc,"retry_after",0) or 0))
+        if getattr(exc,"code",0) in (400,403):
+            delay=max(delay,6*3600)
+        pending["retry_at"]=now+delay
+        store.set_setting(RESULT_NOTICE_KEY,json.dumps(pending))
+        LOG.warning("CJ results notification pending: %s",type(exc).__name__)
+        return False
+    store.set_setting(RESULT_NOTICE_KEY,"{}")
+    LOG.info("CJ results notification sent found=%s reviewed=%s",pending.get("found",0),pending.get("reviewed",0))
+    return True
+
+
 def startup_probe(db_url, api=None, admin=None):
     if not os.environ.get("CJ_API_KEY") or not db_url: return
     from storage import Postgres
@@ -576,6 +609,8 @@ def startup_probe(db_url, api=None, admin=None):
         try:
             store=Store()
             previous=store.setting("cj:batch")
+            LOG.info("CJ scheduled check enabled=%s next=%s",store.setting("cj:enabled","on")=="on",
+                     store.setting("cj:next","0"))
             try:
                 batch(store,Client(background=True),int(time.time()))
             except Exception as exc:
@@ -583,8 +618,7 @@ def startup_probe(db_url, api=None, admin=None):
             current=store.setting("cj:batch")
             reviewed=json.loads(current or "{}").get("reviewed",0) if current!=previous else review_queue(store,int(time.time()))
             found=json.loads(current or "{}").get("new_products",0) if current!=previous else 0
-            if api and admin and (reviewed or found):
-                api.call("sendMessage",chat_id=admin,text=f"🤖 DON WEAR: {found} ta yangi mahsulot topildi, {reviewed} ta AI bahosini oldi. Barcha saqlangan mahsulotlarni ko‘ring va o‘zingiz tanlang. Hech narsa e’lon qilinmadi.",reply_markup={"inline_keyboard":[[{"text":"✨ AI tavsiyalari","callback_data":"manage:14"}]]})
+            notify_results(store,api,admin,found,reviewed)
         except Exception as exc:
             LOG.warning("CJ batch failed: %s", type(exc).__name__)
         finally:
@@ -594,7 +628,9 @@ def startup_probe(db_url, api=None, admin=None):
             except Exception as exc:
                 LOG.warning("CJ monitor notification failed: %s",type(exc).__name__)
             db.close()
-        time.sleep(900)
+        # While awake, recheck due times every five minutes; no extra provider requests
+        # unless the persisted quota/schedule permits them.
+        time.sleep(300)
 
 def configure_cargo(shop, address):
     """Apply the authorized warehouse once; never expose it or reuse stale prices."""
