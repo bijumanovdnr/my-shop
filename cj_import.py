@@ -20,6 +20,7 @@ MAX_DETAILS = 12
 MAX_LIST_RESULTS = 20  # larger page, same single search request
 MAX_CJ_BACKGROUND = 36  # reserve 28 calls for owner link pricing and confirmation
 MAX_CJ_CALLS = 64  # rolling 24h, including manual reads and auth; never create paid resources
+MIN_BACKGROUND_CALLS = 3  # auth + one search list + one detail
 DRAFT_RETENTION = 7 * 86400
 MAX_RETAINED_DRAFTS = 72
 
@@ -351,17 +352,84 @@ def next_search_allowed(runs,now):
                runs[-MAX_SEARCH_RUNS]+86400 if len(runs)>=MAX_SEARCH_RUNS else now)
 
 
+def call_history(store,now):
+    raw=store.setting("cj:all:calls","")
+    # Match the conservative bootstrap used by reserve_cj_call, without creating/resetting data.
+    calls=json.loads(raw) if raw else [t for t in search_runs(store,now) for _ in range(17)]
+    return sorted(t for t in calls if t>now-86400)
+
+
+def release_at(history,cap,now,needed=1):
+    """When enough rolling-window reservations expire, not a midnight reset."""
+    live=sorted(t for t in history if t>now-86400)
+    required=len(live)+needed-cap
+    return max(now,live[required-1]+86400) if 0<required<=len(live) else now
+
+
+def background_ready_at(store,now):
+    return release_at(call_history(store,now),MAX_CJ_BACKGROUND,now,MIN_BACKGROUND_CALLS)
+
+
+def background_remaining(store,now):
+    return max(0,MAX_CJ_BACKGROUND-len(call_history(store,now)))
+
+
+def local_when(ts):
+    from datetime import datetime,timezone,timedelta
+    return datetime.fromtimestamp(((int(ts)+59)//60)*60,timezone(timedelta(hours=5))).strftime("%d.%m %H:%M")
+
+
+def limit_status(store,now):
+    import cj_ai
+    calls=call_history(store,now)
+    runs=search_runs(store,now)
+    ai=cj_ai.used_requests(store,now)
+    def line(label,history,cap,extra=""):
+        left=max(0,cap-len(history))
+        next_one=release_at(history,cap,now)
+        return f"{label}: {left}/{cap} qoldi"+(f" · 1 joy ochiladi {local_when(next_one)}" if next_one>now else "")+extra
+    lines=[line("CJ jami",calls,MAX_CJ_CALLS),
+           line("CJ avtomatik",calls,MAX_CJ_BACKGROUND),
+           line("CJ qidiruv",runs,MAX_SEARCH_RUNS),
+           line("AI",ai,cj_ai.DAILY_CAP)]
+    cj_due=max(int(store.setting("cj:next","0")),next_search_allowed(runs,now),background_ready_at(store,now))
+    ai_due=max(release_at(ai,cj_ai.DAILY_CAP,now),int(store.setting("cj:ai:pause","0")))
+    if store.setting("cj:enabled","on")!="on":
+        lines.append("CJ qidiruv: o‘chirilgan.")
+    else:
+        lines.append("Keyingi CJ qidiruvi: "+(local_when(cj_due) if cj_due>now else "navbatdagi faol tekshiruvda"))
+        if background_ready_at(store,now)>now:
+            lines.append("Sabab: yangi kiyim uchun kamida 3 ta avtomatik CJ so‘rovi kerak.")
+        elif next_search_allowed(runs,now)>now:
+            lines.append("Sabab: qidiruv soni yoki oralig‘i cheklovi.")
+        elif cj_due>now:
+            lines.append("Sabab: navbatdagi qidiruv vaqti kutilmoqda.")
+    if store.setting("cj:ai:enabled","on")!="on" or store.setting("cj:enabled","on")!="on":
+        lines.append("AI baholash: o‘chirilgan.")
+    elif not cj_ai.configured():
+        lines.append("AI baholash: kalit sozlanmagan.")
+    elif ai_due>now:
+        lines.append("Keyingi AI tekshiruvi: "+local_when(ai_due)+
+                     (" · AI provayderi kutish rejimida" if int(store.setting("cj:ai:pause","0"))>now else " · mahalliy limit"))
+    else:
+        lines.append("AI baholash: mos baholanmagan mahsulot bo‘lsa, navbatdagi faol tekshiruvda.")
+    if store.setting("cj:search:status"):
+        lines.append("Oxirgi CJ holati: "+store.setting("cj:search:status"))
+    lines.append("Vaqtlar Toshkent bo‘yicha; Render uxlagan bo‘lsa, keyingi uyg‘onishda davom etadi.")
+    return "\n".join(lines)
+
+
 def request_refresh(shop,now=None):
     now=int(time.time()) if now is None else now
     back=shop.keys((shop.button("✨ Tavsiyalar","manage:14"),),(shop.button("‹ AI va import","manage:26"),))
     if shop.setting("cj:enabled","on")!="on":
         return shop.send(shop.admin,"Import o‘chirilgan. Avval importni yoqing.",reply_markup=back)
-    allowed=next_search_allowed(search_runs(shop,now),now)
+    allowed=max(next_search_allowed(search_runs(shop,now),now),background_ready_at(shop,now))
     if allowed>now:
-        minutes=(allowed-now+59)//60
-        return shop.send(shop.admin,f"CJ qidiruvining ichki cheklovi: 24 soatda 4 marta. Keyingi qidiruv {minutes} daqiqadan keyin. Bu AI limiti emas; mavjud mos qoralamalar alohida baholanadi. Qo‘lda mahsulot qo‘shish cheklanmaydi.",reply_markup=back)
+        shop.set_setting("cj:next",allowed)
+        return shop.send(shop.admin,"🔎 Qidiruv avtomatik navbatda.\n"+limit_status(shop,now),reply_markup=back)
     shop.set_setting("cj:next",0)
-    return shop.send(shop.admin,"🔎 Yangi qidiruv navbatga qo‘yildi. Server faol bo‘lsa odatda 15 daqiqa ichida boshlanadi. Kunlik AI va CJ chegaralari saqlanadi. Faqat qoralamalar.",reply_markup=back)
+    return shop.send(shop.admin,"🔎 Yangi qidiruv navbatga qo‘yildi. Server faol bo‘lsa odatda 5 daqiqa ichida boshlanadi. Kunlik AI va CJ chegaralari saqlanadi. Faqat qoralamalar.",reply_markup=back)
 
 
 def reserve_search(store,now):
@@ -411,7 +479,16 @@ def rank_search_hits(items,term,selected,previous,config=None,fx=None):
 def batch(store, client, now):
     if store.setting("cj:enabled","on") != "on":
         return
-    if int(store.setting("cj:next","0")) > now or not reserve_search(store,now):
+    if int(store.setting("cj:next","0")) > now:
+        return
+    allowed=max(next_search_allowed(search_runs(store,now),now),background_ready_at(store,now))
+    if allowed>now:
+        store.set_setting("cj:next",allowed)
+        store.set_setting("cj:search:status","CJ ichki limit yoki qidiruv oralig‘i kutilmoqda")
+        LOG.info("CJ search waiting until=%s remaining_background=%s",allowed,background_remaining(store,now))
+        return
+    initial_remaining=background_remaining(store,now)
+    if not reserve_search(store,now):
         return
     try:
         fx = usd_rate()
@@ -421,27 +498,39 @@ def batch(store, client, now):
     import cj_approval
     import cj_watch
     import cj_safety
-    monitored=cj_watch.run(store,client,now,min(cj_watch.MAX_WATCH,MAX_DETAILS),fx=fx)
+    exhausted=False
+    try:
+        monitored=cj_watch.run(store,client,now,min(cj_watch.MAX_WATCH,MAX_DETAILS,max(0,initial_remaining-MIN_BACKGROUND_CALLS)),fx=fx)
+    except CJQuotaError:
+        monitored=set()
+        exhausted=True
     selected=cj_ai.season(store)
     audience=cj_ai.audience(store)
     terms=cj_ai.search_terms(store,selected,now)
     tariff = {} if store.setting("cj:warehouse:address") else json.loads(store.setting("cj:tariff","{}"))
     previous=json.loads(store.setting("cj:batch","{}"))
     hits=[]
-    for term,group in terms:
+    # Reserve room for authentication and a detail; avoid spending the final calls on lists alone.
+    remaining=background_remaining(store,now) if store.setting("cj:all:calls","") else initial_remaining
+    reserve_for_detail=1+(0 if getattr(client,"token",None) else 1)
+    if remaining<=reserve_for_detail: exhausted=True
+    for term,group in (terms[:max(0,remaining-reserve_for_detail)] if not exhausted else []):
         page_key="cj:search:page:"+hashlib.sha256((term.strip()+"|"+group).encode()).hexdigest()[:20]
         page=int(store.setting(page_key,"1"))
         if not 1<=page<=4: page=1
         # Stop on supplier request errors instead of spending more quota.
         try: items=client.search(term.strip(),page=page)[:MAX_LIST_RESULTS]
-        except CJQuotaError: break
+        except CJQuotaError:
+            exhausted=True
+            break
         # Empty pages cycle back to the first page next time; do not issue extra queries.
         store.set_setting(page_key, page+1 if items and page<4 else 1)
         hits.append((group,rank_search_hits(items,term,selected,previous.get("products",{}),cj_safety.budget_config(store),fx)))
-    if selected in cj_ai.POOLS:
+    if hits and selected in cj_ai.POOLS:
         key="cj:mix:"+selected+":"+audience
         store.set_setting(key,int(store.setting(key,"0"))+1)
-    fresh={}; attempted=set(monitored); exhausted=False
+    fresh={}; attempted=set(monitored)
+    # Already retrieved lists may still be useful if there is budget; a refusal ends the batch.
     for index in range(MAX_LIST_RESULTS):
         for group,items in hits:
             if exhausted or index >= len(items) or len(attempted)>=MAX_DETAILS: continue
@@ -473,8 +562,20 @@ def batch(store, client, now):
             if d.get("updated",0)>now-DRAFT_RETENTION and d.get("season")==selected and cj_ai.matches(d,store):
                 retained[pid]=d
     drafts={**fresh,**retained}
+    def schedule_result():
+        if exhausted or (not fresh and background_ready_at(store,now)>now):
+            retry=max(now+MIN_SEARCH_INTERVAL,next_search_allowed(search_runs(store,now),now),background_ready_at(store,now))
+            status="CJ limit sabab qidiruv to‘xtadi; avtomatik qayta urinadi"
+        else:
+            retry=now+6*3600
+            status=("Yangi mahsulot topildi" if fresh else "Yangi aniq variant topilmadi")
+        store.set_setting("cj:next",retry)
+        store.set_setting("cj:search:status",status)
+        return retry
     if not drafts:
-        raise CJError("CJ kiyim qidiruvida natija yo‘q.")
+        schedule_result()
+        LOG.info("CJ search finished new=0 quota_blocked=%s searched=%s next=%s",exhausted,sum(len(items) for _,items in hits),store.setting("cj:next"))
+        return
     # Avoid wasting a limited AI call on rejected products or variants with no exact size/color/photo.
     candidates=[d for d in drafts.values() if not store.setting("cj:rejected:"+d["pid"]) and cj_approval.eligible(store,d)]
     candidates.sort(key=lambda d:cj_safety.budget_rank(d,cj_safety.budget_config(store),fx))
@@ -492,9 +593,9 @@ def batch(store, client, now):
     ordered=sorted(drafts.values(),key=lambda d:(bool(d.get("ai",{}).get("score",0)>=70),d.get("updated",0)),reverse=True)[:MAX_RETAINED_DRAFTS]
     collected={d["pid"]:len(d["variants"]) for d in ordered}
     store.set_setting("cj:batch",json.dumps({"season":selected,"audience":audience,"time":now,"fx":fx,"tariff":tariff,"products":collected,"reviewed":reviewed,"new_products":len(fresh),"searched":sum(len(items) for _,items in hits),"monitored":len(monitored)}))
-    store.set_setting("cj:next",now+6*3600)
-    LOG.info("CJ batch OK products=%s variants=%s new=%s reviewed=%s monitored=%s exchange=%s priced=%s",
-             len(collected),sum(collected.values()),len(fresh),reviewed,len(monitored),bool(fx),bool(tariff and fx))
+    schedule_result()
+    LOG.info("CJ batch OK products=%s variants=%s new=%s reviewed=%s monitored=%s searched=%s quota_blocked=%s exchange=%s priced=%s",
+             len(collected),sum(collected.values()),len(fresh),reviewed,len(monitored),sum(len(items) for _,items in hits),exhausted,bool(fx),bool(tariff and fx))
 
 
 def review_queue(store,now,client=None):
@@ -758,6 +859,7 @@ def auto_settings(shop,arg,compact=False):
            "AI: "+(shop.setting("cj:ai:enabled","on")+" · "+shop.setting("cj:ai:status","sinov kutilmoqda") if cj_ai.configured() else "kalit kiritilmagan"),
            "Ombor: "+("tasdiqlangan" if shop.setting("cj:warehouse")=="ok" else "tasdiqlanmagan"),
            "Ustama: "+str(json.loads(shop.setting("cj:tariff","{}")).get("margin",shop.setting("cj:margin","belgilanmagan")))+"%","Kurs: "+(report.get("fx") or "olinmadi"),"Har 6 soatda, server ishlaganda. Faqat qoralama."]
+    lines.append(limit_status(shop,int(time.time())))
     if report.get("season")!=selected or report.get("audience","men")!=cj_ai.audience(shop):
         lines.append("Tanlangan mavsum bo‘yicha yangi saralash kutilmoqda.")
         report={}
