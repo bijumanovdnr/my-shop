@@ -40,7 +40,7 @@ EXTRAS={
 }
 for key,(footwear,acc) in EXTRAS.items():
     EXTRAS[key]=(footwear,tuple(dict.fromkeys((acc[0],'minimalist wrist watch','sunglasses','stainless steel chain necklace',acc[1],'chain bracelet','crossbody bag',*acc[2:]))))
-SEASONS={s:(label,','.join('men '+t for t in terms.split(',')[:2]+[x[0] for x in EXTRAS[s]]),
+SEASONS={s:(label,','.join('men '+t for t in terms.split(',')[:3]+[EXTRAS[s][0][0]]),
             rule+' Also accept seasonal footwear and accessories such as '+', '.join(sum(EXTRAS[s],()))+
             '. Prefer clean shoes wearable with both tailored and casual outfits. Judge accessories by their seasonal use.')
          for s,(label,terms,rule) in POOLS.items()}
@@ -102,13 +102,14 @@ def search_terms(store,selected,now):
     cycle=turn//2 if mixed else turn
     groups=['men','women','men','women'] if mixed else [a]*4
     shoes,accessories=EXTRAS[selected]
-    anchor=cycle//4
-    clothes=[terms[anchor%len(terms)],terms[(anchor+1+cycle%4)%len(terms)]]
-    extras=[pool[cycle%len(pool)] for pool in (shoes,accessories)]
+    anchor=(cycle*3)%len(terms)
+    clothes=[terms[(anchor+i)%len(terms)] for i in range(3)]
+    pool=(shoes,accessories)[cycle%2]
+    extra=pool[(cycle//2)%len(pool)]
     if mixed and turn%2:
-        clothes.reverse()
-        extras.reverse()
-    return [(g+' '+term,g) for g,term in zip(groups,clothes+extras)]
+        groups.reverse()
+    return [(g+' '+term,g) for g,term in zip(groups,clothes+[extra])]
+
 
 def matches(data,store):
     return audience(store)=='both' or data.get('audience','men')==audience(store)
@@ -325,7 +326,11 @@ def review_drafts(store,items,now,client=None):
         elif data.get('ai',{}).get('fingerprint')!=key:
             data.pop('ai',None)
             pending.append((data,key))
-    pending.sort(key=lambda pair:preference(store,pair[0]))
+    import cj_safety
+    report=json.loads(store.setting('cj:batch','{}'))
+    config=cj_safety.budget_config(store)
+    rate=report.get('fx')
+    pending.sort(key=lambda pair:(cj_safety.budget_rank(pair[0],config,rate),preference(store,pair[0])))
     reviewed=0
     # After a transient failure, start with one smaller review to avoid repeating a failing group.
     group_size=1 if store.setting('cj:ai:kind')=='retry' else MAX_PRODUCTS_PER_REQUEST

@@ -377,12 +377,13 @@ def reserve_search(store,now):
     return True
 
 
-def rank_search_hits(items,term,selected,previous):
+def rank_search_hits(items,term,selected,previous,config=None,fx=None):
     """Cheap local shortlist: relevant category/style, unseen products, and supplier price.
     These list fields are only hints; exact variant cost/availability is checked by detail/freight.
     """
     import cj_approval
     import cj_ai
+    import cj_safety
     def words(value):
         return {w.rstrip('s') for w in re.findall(r'[a-z0-9]+',value.casefold()) if w not in ('men','women','mens','womens','for','the','a','and')}
     query=words(term)
@@ -394,10 +395,17 @@ def rank_search_hits(items,term,selected,previous):
         parts=re.fullmatch(r'(\d+(?:\.\d+)?)(?:\s*[-~–]\s*(\d+(?:\.\d+)?))?',raw)
         try: price=max(number(x) for x in parts.groups() if x is not None) if parts else Decimal('100000000')
         except CJError: price=Decimal('100000000')
+        if config:
+            estimate=None
+            if price<Decimal('100000000'):
+                known=packed_grams({},p)
+                estimate=cj_safety.budget_estimate({'variants':[{'usd':price,'grams':known or cj_safety.estimated_grams(title)}]},config,fx)
+            budget=cj_safety.budget_band(estimate)
+        else: budget=(0,0)
         return (bool(title and cj_ai.conflict({'title':title,'season':selected})),
                 bool(target and cat and target!=cat),
                 str(p.get('id','')) in previous,
-                -len(query & words(title)), price)
+                budget, -len(query & words(title)), price)
     return sorted(items[:MAX_LIST_RESULTS],key=rank)
 
 def batch(store, client, now):
@@ -429,7 +437,7 @@ def batch(store, client, now):
         except CJQuotaError: break
         # Empty pages cycle back to the first page next time; do not issue extra queries.
         store.set_setting(page_key, page+1 if items and page<4 else 1)
-        hits.append((group,rank_search_hits(items,term,selected,previous.get("products",{}))))
+        hits.append((group,rank_search_hits(items,term,selected,previous.get("products",{}),cj_safety.budget_config(store),fx)))
     if selected in cj_ai.POOLS:
         key="cj:mix:"+selected+":"+audience
         store.set_setting(key,int(store.setting(key,"0"))+1)
@@ -469,7 +477,7 @@ def batch(store, client, now):
         raise CJError("CJ kiyim qidiruvida natija yo‘q.")
     # Avoid wasting a limited AI call on rejected products or variants with no exact size/color/photo.
     candidates=[d for d in drafts.values() if not store.setting("cj:rejected:"+d["pid"]) and cj_approval.eligible(store,d)]
-    candidates.sort(key=lambda d:cj_safety.rank(d,tariff,fx))
+    candidates.sort(key=lambda d:cj_safety.budget_rank(d,cj_safety.budget_config(store),fx))
     reviewed=cj_ai.review_drafts(store,candidates,now)
     for d in fresh.values():
         # Preserve compatible cached review even when AI is off or a limit was reached.
@@ -512,7 +520,7 @@ def review_queue(store,now,client=None):
             continue
         if d.get("ai",{}).get("fingerprint")==cj_ai.fingerprint(d): continue
         candidates.append(d)
-    candidates.sort(key=lambda d:cj_safety.rank(d,report.get("tariff",{}),report.get("fx")))
+    candidates.sort(key=lambda d:cj_safety.budget_rank(d,cj_safety.budget_config(store),report.get("fx")))
     reviewed=cj_ai.review_drafts(store,candidates,now,client)
     for d in candidates:
         if d.get("ai",{}).get("fingerprint")==cj_ai.fingerprint(d):

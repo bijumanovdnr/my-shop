@@ -35,6 +35,51 @@ def safe_quote(v, config, fx):
 
 def sale_price(v, config, fx): return safe_quote(v,config,fx)['sale']
 
+# Local estimates are for prioritization only; exact supplier freight still
+# controls prices and publishing. The budget is a preference, never a cutoff.
+TARGET_MIN, TARGET_MAX = 150000, 350000
+
+def estimated_grams(title):
+    n=title.casefold()
+    for pattern,grams in (
+        (r'palto|puffer jacket|wool coat|trench|overcoat|\bcoat\b',2000),
+        (r'kurtka|jacket|bomber|blazer|plash',1300),
+        (r'komplekt|kostyum|tracksuit|\bset\b',1600),
+        (r'oyoq kiyim|krossov|etik|boots?|sneakers?|shoes?|loafers?',1400),
+        (r'shim|jins|jeans?|trousers?|pants?',900),
+        (r'sviter|svitshot|hudi|hoodie|sweater|cardigan|kardigan|knit|pullover',800),
+        (r'futbolka|polo|t-shirt|shirt|ko[‘’ʻ\x27]ylak|shorts?',500),
+        (r'kepka|shapka|beanie|scarf|belt|watch|soat',400)):
+        if re.search(pattern,n): return grams
+    return 1000
+
+def budget_config(shop):
+    import json
+    old=json.loads(shop.setting('cj:tariff','{}'))
+    return {'cargo':shop.setting('cj:cargo:rate') or old.get('cargo') or '9.49',
+            'margin':shop.setting('cj:margin') or old.get('margin') or '20',
+            'domestic':old.get('domestic') or '2.50'}
+
+def budget_estimate(data,config=None,fx=None):
+    cfg=config or {'cargo':'9.49','margin':'20','domestic':'2.50'}
+    prices=[]
+    for v in data.get('variants',[]):
+        try: prices.append(safe_quote(v,cfg,fx or '12500')['sale'])
+        except (cj.CJError,KeyError): continue
+    # Common price for a group is based on its highest-cost variant.
+    return max(prices) if prices else None
+
+def budget_band(price):
+    if price is None: return (3,0)
+    if TARGET_MIN<=price<=TARGET_MAX: return (0,0)
+    if price<TARGET_MIN: return (1, TARGET_MIN-price)
+    return (2,price-TARGET_MAX)
+
+def budget_rank(data,config=None,fx=None):
+    price=budget_estimate(data,config,fx)
+    band,distance=budget_band(price)
+    return (band, -evidence_rank(data), distance, price or 10**12)
+
 def clean(value, limit):
     if not isinstance(value,str): return ''
     return cj.text(unescape(re.sub(r'<[^>]*>', ' ', value[:16000])),limit)

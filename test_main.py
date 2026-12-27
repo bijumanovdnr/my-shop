@@ -302,6 +302,23 @@ class ShopTest(unittest.TestCase):
         self.assertTrue(fulfillment.requires_quote(self.app,{"product":1,"id":999,"size":"M","color":"Qora"}))
         self.assertEqual(self.app.setting("cj:ai:requests","[]"),"[]")
 
+    def test_pinduoduo_short_price_flow(self):
+        from unittest.mock import patch
+        self.app.set_setting("cj:cargo:rate","9.49")
+        self.app.set_setting("cj:margin","20")
+        self.click(1,"manage:56")
+        self.msg(1,"Pinduoduo")
+        self.msg(1,"Erkaklar oversize shim")
+        self.assertIn("Faqat kiyim narxini",self.api.actions[-1][1]["text"])
+        with patch("admin_ui.currency_rates",return_value={"CNY":"1700","USD":"12000"}):
+            self.msg(1,"39,8")
+        q=self.app.add_wizard["quote"]
+        self.assertEqual((q["cost"],q["shipping"],q["grams"],q["fee_percent"]),("39.8","2","900","0"))
+        self.assertTrue(q["weight_estimated"])
+        self.assertEqual(q["domestic_cny"],"0")
+        self.assertEqual(self.app.add_wizard["stage"],"sizes")
+        self.assertEqual(self.app.setting("cj:ai:requests","[]"),"[]")
+
     def test_manual_import_override_fee_tariff_and_margin(self):
         import admin_ui
         import cj_import

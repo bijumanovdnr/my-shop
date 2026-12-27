@@ -110,13 +110,16 @@ def ordered_drafts(shop):
     all_rows=visible_drafts(shop)
     ready=[d for d in all_rows if draft_status(shop,d).startswith('✅')]
     report=json.loads(shop.setting('cj:batch','{}'))
-    config={} if shop.setting('cj:warehouse:address') else json.loads(shop.setting('cj:tariff','{}'))
-    ready.sort(key=lambda d:(cj_ai.preference(shop,d),-(d['ai']['score']//10),safety.rank(d,config,report.get('fx'))))
-    clothes=[d for d in ready if category(d['title'])!='boshqa']
-    extra=[d for d in ready if category(d['title'])=='boshqa']
-    ready=clothes[:5]+extra[:2]+clothes[5:]+extra[2:]
-    ready_ids={d['pid'] for d in ready}
-    return ready+[d for d in all_rows if d['pid'] not in ready_ids],ready
+    config=safety.budget_config(shop)
+    def priority(d):
+        price=safety.budget_estimate(d,config,report.get('fx'))
+        return (safety.budget_band(price)[0], category(d['title'])=='boshqa',
+                shop.setting(reject_key(d['pid']))=='yes', not bool(eligible(shop,d)),
+                not draft_status(shop,d).startswith('✅'),
+                safety.budget_rank(d,config,report.get('fx')),cj_ai.preference(shop,d))
+    all_rows.sort(key=priority)
+    ready.sort(key=priority)
+    return all_rows,ready
 
 def list_reviews(shop,page=0):
     now=int(time.time())
@@ -141,7 +144,9 @@ def list_reviews(shop,page=0):
     order=[d['pid'] for d in rows]
     for d in rows[page*limit:(page+1)*limit]:
         status=draft_status(shop,d)
-        buttons.append((shop.button(f"{status} · {review(d)['title']}"[:63],f'cjview:{product_token(shop,d,order)}'),))
+        estimate=safety.budget_estimate(d,safety.budget_config(shop),report.get('fx'))
+        price_label=f'~{estimate//1000} ming · ' if estimate else ''
+        buttons.append((shop.button(f"{price_label}{status} · {review(d)['title']}"[:63],f'cjview:{product_token(shop,d,order)}'),))
     nav=[]
     if page: nav.append(shop.button('‹ Oldingi',f'cjlist:{page-1}'))
     if page+1<pages: nav.append(shop.button('Keyingi ›',f'cjlist:{page+1}'))
@@ -155,7 +160,7 @@ def list_reviews(shop,page=0):
     summary+='\n'+cj_ai.status_line(shop,now)
     if not ready: summary+='\nAI bo‘yicha tayyor tavsiya yo‘q.'
     if rows:
-        summary+=f"\nSahifa {page+1}/{pages} · Har bir mahsulotni ochib, keyingisiga o‘ting. AI bahosi qaroringizga to‘sqinlik qilmaydi. Ko‘rish bepul API limitini sarflamaydi."
+        summary+=f"\nSahifa {page+1}/{pages} · Har bir mahsulotni ochib, keyingisiga o‘ting. 150–350 ming so‘mlik taxminiy narx ustuvor; qimmatlari ham ko‘rinadi. Ko‘rish bepul API limitini sarflamaydi."
     else: summary+='\nHozir saqlangan qoralama yo‘q.'
     return shop.send(shop.admin,'🤖 AI tavsiyalari · '+cj_ai.SEASONS[cj_ai.season(shop)][0]+'\n\n'+summary,reply_markup=shop.keys(*buttons))
 
@@ -306,6 +311,9 @@ def view(shop,ident,page=0,prepared=None):
             caption+=r['reason']+'\n'+('AI rasm va katalog matnini baholadi.' if r.get('visual') else 'AI faqat katalog matnini baholadi; rasmni o‘zingiz tekshiring.')+'\n'
         else: caption+='AI bahosi mavjud emas. O‘zingiz baholashingiz mumkin.\n'
         if cj_ai.conflict(d): caption+='Mavsum yoki uslub filtri mos kelmadi.\n'
+        report=json.loads(shop.setting('cj:batch','{}'))
+        estimate=safety.budget_estimate(d,safety.budget_config(shop),report.get('fx'))
+        if estimate: caption+=f"Taxminiy sotuv: {shop.money(estimate)} (CJ ichki kargosi tasdiqlanmagan).\n"
         caption+=f"CJ: {d.get('sku') or d['pid']} · {len(vs)} ta tekshirish mumkin bo‘lgan variant.\nSifat: faqat katalog dalili; real namuna hali sinalmagan.\n"
         if vs and not rejected: caption+='Yoqsa rang/o‘lcham tugmasini bosing: narx hisoblanadi, keyin tasdiqlaysiz.'
         elif not vs and not status.startswith('📦'): caption+='Aniq variant yo‘q: rasmlar, rang, o‘lcham va narxni qo‘lda tekshirib kiriting.'

@@ -137,7 +137,7 @@ class AITests(unittest.TestCase):
 
     def test_search_rotation_retention_and_manual_guard(self):
         supplier=Mock()
-        supplier.search.side_effect=lambda term,page: [{'id':f'P{page}'}]
+        supplier.search.side_effect=lambda term,page: [{'id':f'P{(supplier.search.call_count-1)//4+1}'}]
         supplier.detail.side_effect=lambda pid:{**self.data,'pid':pid,'variants':[{**self.data['variants'][0],'vid':pid+'V'}]}
         with patch('cj_ai.configured',return_value=True),patch('cj_ai.Client',return_value=self.ai),patch('cj_import.usd_rate',return_value='12500'):
             for i in range(4):
@@ -233,11 +233,12 @@ class StyleTests(unittest.TestCase):
             for audience in ('men','women','both'):
                 self.shop.set_setting('cj:audience',audience)
                 seen=set()
-                for turn in range(2*max(map(len,pools))):
+                for turn in range(4*max(map(len,pools))):
                     self.shop.set_setting('cj:mix:'+season+':'+audience,turn)
                     queries=cj_ai.search_terms(self.shop,season,0)
                     self.assertEqual(len(queries),4)
-                    self.assertEqual({ap.category(t) for t,g in queries[2:]},{'oyoq','boshqa'})
+                    self.assertTrue(all(t.split(' ',1)[1] in cj_ai.POOLS[season][1].split(',') for t,g in queries[:3]))
+                    self.assertIn(ap.category(queries[3][0]),('oyoq','boshqa'))
                     seen.update(t for t,g in queries)
                 for gender in (('men','women') if audience=='both' else (audience,)):
                     for t in sum(pools,()):

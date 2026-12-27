@@ -47,6 +47,14 @@ class SafetyTests(unittest.TestCase):
         self.assertNotEqual(cj_ai.fingerprint(evidence),cj_ai.fingerprint(basic))
         self.assertEqual(s.evidence({'description':'<p>Polyester &amp; cotton</p>'})['description'],'Polyester & cotton')
 
+    def test_budget_target_and_max_variant(self):
+        cheap={'pid':'cheap','title':'Men knit sweater','variants':[dict(V,usd='7')]}
+        dear={'pid':'dear','title':'Men wool coat','variants':[dict(V,usd='64.68')],'evidence':{'material':'wool','description':'lined'}}
+        self.assertLess(s.budget_rank(cheap,CFG,'12200'),s.budget_rank(dear,CFG,'12200'))
+        self.assertTrue(150000<=s.budget_estimate(cheap,CFG,'12200')<=350000)
+        self.assertGreater(s.budget_estimate({**cheap,'variants':cheap['variants']+dear['variants']},CFG,'12200'),350000)
+        self.assertEqual(s.estimated_grams('Erkaklar shim'),900)
+
     def test_packed_weight_uses_largest_known(self):
         c=cj.Client('fake')
         raw={'pid':'P1','productNameEn':'Men trousers','packingWeight':700,
