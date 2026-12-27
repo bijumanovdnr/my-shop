@@ -36,6 +36,52 @@ class CJTests(unittest.TestCase):
         self.assertEqual(len(self.api.actions),1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM products").fetchone()[0],0)
 
+    def test_limit_status_and_automatic_resume(self):
+        import json
+        import cj_import as cj
+        from unittest.mock import Mock
+        now=100000
+        calls=list(range(99000,99036))
+        self.shop.set_setting("cj:all:calls",json.dumps(calls))
+        self.shop.set_setting("cj:ai:enabled","off")
+        ready=99002+86400
+        supplier=Mock()
+        supplier.token=None
+        supplier.search.return_value=[{"id":"P1"}]
+        supplier.detail.return_value={"pid":"P1","title":"Men hoodie","variants":[{"vid":"V1","grams":"500","usd":"10"}]}
+        with patch("cj_import.usd_rate",return_value="12500"):
+            cj.batch(self.shop,supplier,now)
+            self.assertEqual(int(self.shop.setting("cj:next")),ready)
+            self.assertEqual(cj.search_runs(self.shop,now),[])
+            supplier.search.assert_not_called()
+            status=cj.limit_status(self.shop,now)
+            self.assertIn("CJ avtomatik: 0/36",status)
+            self.assertIn("CJ jami: 28/64",status)
+            self.assertIn(cj.local_when(ready),status)
+            cj.batch(self.shop,supplier,ready-1)
+            supplier.search.assert_not_called()
+            cj.batch(self.shop,supplier,ready)
+        supplier.search.assert_called_once()
+        supplier.detail.assert_called_once()
+        self.assertEqual(cj.search_runs(self.shop,ready),[ready])
+        self.assertIn("P1",json.loads(self.shop.setting("cj:batch"))["products"])
+
+    def test_rolling_limits_show_separate_release_times(self):
+        import json
+        import cj_import as cj
+        now=100000
+        self.shop.set_setting("cj:all:calls",json.dumps(list(range(99000,99064))))
+        self.shop.set_setting("cj:search:runs",json.dumps(list(range(98000,98004))))
+        self.shop.set_setting("cj:ai:requests",json.dumps(list(range(97000,97008))))
+        with patch("cj_ai.configured",return_value=True):
+            status=cj.limit_status(self.shop,now)
+        self.assertIn("CJ jami: 0/64",status)
+        self.assertIn("CJ avtomatik: 0/36",status)
+        self.assertIn("CJ qidiruv: 0/4",status)
+        self.assertIn("AI: 0/8",status)
+        self.assertEqual(cj.background_ready_at(self.shop,now),99030+86400)
+        self.assertIn(cj.local_when(97000+86400),status)
+
     def test_price(self):
         self.assertEqual(price_usz(10,500,2,8,12500,25),250000)
         for wrong in ("nan","-1","0"):
