@@ -414,6 +414,7 @@ class Shop:
                 (self.button(item, f"{step}:{nonce}:{i}"),) for i, item in enumerate(choices)
                 if step=="size" or fulfillment.valid_pair(self,p["id"],draft["size"],item)
             ], (self.button("Bekor qilish", f"stop:{nonce}"),)))
+        self.set_setting(f"draft:quote:{uid}", json.dumps({"nonce":nonce,"id":p["id"],"title":p["title"],"price":p["price"],"size":draft["size"],"color":draft["color"],"at":int(time.time())},ensure_ascii=False))
         summary = (f"🤍 Tanlovingizni tekshirib oling!\n\n"
                    f"🛍 {p['title']}\n📏 O‘lcham: {draft['size']}\n🎨 Rang: {draft['color']}\n"
                    f"💰 Jami: {self.money(p['price'])}\n\n"
@@ -487,6 +488,8 @@ class Shop:
                     "finplan":loyalty.finance_begin,"finok":loyalty.finance_confirm}[action](self,n)
         if action in ("deliv","delivstop") and not extras:
             loyalty.clear(self,uid)
+            payment_receipts.clear(self,uid)
+            self.ask_pending.discard(uid)
             if action=="deliv": return delivery.begin(self,uid,int(value))
             d=delivery.pending(self,uid)
             if d and d.get("anchor")==int(value): delivery.clear(self,uid)
@@ -637,6 +640,7 @@ class Shop:
             if action == "view":
                 return self.card(uid, p)
             with self.db:
+                self.db.execute("DELETE FROM settings WHERE key=?",(f"draft:quote:{uid}",))
                 self.db.execute("INSERT INTO drafts VALUES(?,?,'size',NULL,NULL,?) ON CONFLICT(uid) DO UPDATE SET product=excluded.product,step='size',size=NULL,color=NULL,nonce=excluded.nonce",
                                 (uid, num, update["update_id"]))
             draft = self.db.execute("SELECT * FROM drafts WHERE uid=?", (uid,)).fetchone()
@@ -652,6 +656,7 @@ class Shop:
         if action == "stop":
             with self.db:
                 self.db.execute("DELETE FROM drafts WHERE uid=?", (uid,))
+                self.db.execute("DELETE FROM settings WHERE key=?",(f"draft:quote:{uid}",))
             return self.send(uid, "Tanlov bekor qilindi.")
         p = self.product(draft["product"])
         if not p:
@@ -671,6 +676,13 @@ class Shop:
             new = self.db.execute("SELECT * FROM drafts WHERE uid=?", (uid,)).fetchone()
             return self.show_choices(uid, new, p)
         if action == "ok" and draft["step"] == "confirm":
+            quote=fulfillment.obj(self,f"draft:quote:{uid}")
+            if (not quote or any(quote.get(k)!=v for k,v in {"nonce":num,"id":p["id"],"title":p["title"],"price":p["price"],"size":draft["size"],"color":draft["color"]}.items())
+                or not 0<=int(time.time())-quote.get("at",0)<=1800):
+                with self.db:
+                    self.db.execute("DELETE FROM drafts WHERE uid=? AND nonce=?",(uid,num))
+                    self.db.execute("DELETE FROM settings WHERE key=?",(f"draft:quote:{uid}",))
+                return self.send(uid,"Narx yoki tanlov o‘zgardi yoki eskirdi. Katalogdan qayta tanlang.",reply_markup=self.keys((self.button("Qayta tanlash",f"buy:{p['id']}"),)))
             if not fulfillment.valid_pair(self,p["id"],draft["size"],draft["color"]):
                 return self.send(uid,"Bu rang va o‘lcham birgalikda mavjud emas. Katalogdan qayta tanlang.")
             ref = num * 10 if self.relay else None
@@ -678,7 +690,7 @@ class Shop:
                 return
             with self.db:
                 current=self.product(draft["product"],lock=True)
-                if not current or current["price"]!=p["price"] or draft["size"] not in json.loads(current["sizes"]) or draft["color"] not in json.loads(current["colors"]) or not fulfillment.valid_pair(self,current["id"],draft["size"],draft["color"]):
+                if not current or current["price"]!=p["price"] or current["title"]!=p["title"] or draft["size"] not in json.loads(current["sizes"]) or draft["color"] not in json.loads(current["colors"]) or not fulfillment.valid_pair(self,current["id"],draft["size"],draft["color"]):
                     return self.send(uid,"Mahsulot yoki narx o‘zgardi. Katalogdan qayta tanlang.")
                 cur = self.db.execute("INSERT INTO orders(id,uid,product,title,price,size,color,nonce,created)"
                     " VALUES(?,?,?,?,?,?,?,?,?) RETURNING id", (ref, uid, p["id"], p["title"], p["price"],
@@ -686,6 +698,7 @@ class Shop:
                 oid = cur.fetchone()["id"]
                 fulfillment.snapshot(self,oid,p["id"],draft["size"],draft["color"])
                 self.db.execute("DELETE FROM drafts WHERE uid=?", (uid,))
+                self.db.execute("DELETE FROM settings WHERE key=?",(f"draft:quote:{uid}",))
             if not self.relay or self.persistent:
                 self.best_effort(self.admin, (f"🛍 Yangi buyurtma #{oid}\n{p['title']} · {self.money(p['price'])}\n"
                                          f"{draft['size']} / {draft['color']}\n/orders"),
@@ -899,6 +912,8 @@ class Shop:
                 return self.send(self.admin, "Buyurtma topilmadi yoki bu holatga o‘tib bo‘lmaydi.")
             if status=="qabul" and not fulfillment.quote_ok(self,row):
                 return self.send(self.admin,"⛔ Avval buyurtma oynasida «Xarid oldi jami xarajat»ni kiriting. Zaxirali foyda tekshirilmaguncha qabul qilinmaydi.")
+            if status=="bekor" and payment_receipts.pending_proof(self,row):
+                return self.send(self.admin,"⛔ Avval yuborilgan chekni bankdan tekshirib, tasdiqlang yoki rad eting.")
             payment_plan=loyalty.plan(self,row["id"])
             if payment_plan and ((status=="yolda" and row["payment"] not in ("partial","paid")) or
                                  (status=="yetkazildi" and row["payment"]!="paid")):
@@ -1108,14 +1123,13 @@ class Shop:
                 return self.send(uid,"Yetkazish ma’lumotingiz saqlandi. Jazakallohu xayran! 🤍")
             if order["status"] != "yangi" or order["payment"] in ("partial","paid"):
                 return self.send(uid,"Tasdiqlangan buyurtma uchun /ask orqali bog‘laning.")
-            try:
-                self.send(self.admin, f"Buyurtma #{oid} mijoz tomonidan bekor qilindi.")
-            except TelegramError:
-                return self.send(uid,"Bekor qilinmadi. Qayta urinib ko‘ring.")
+            if payment_receipts.pending_proof(self,order) or payment_receipts.obj(self,f"payment:issued:{oid}:partial"):
+                return self.send(uid,"To‘lov rekvizitlari ochilgan. Pul yuborilgan bo‘lishi mumkin; bekor qilish uchun /ask orqali do‘kon bilan bog‘laning.")
             with self.db:
                 self.db.execute("UPDATE orders SET status='bekor' WHERE id=?", (oid,))
             loyalty.release_discount(self,order)
             loyalty.settle(self,int(oid))
+            self.best_effort(self.admin,f"Buyurtma #{oid} mijoz tomonidan bekor qilindi.")
             return self.send(uid,f"Buyurtma #{oid} bekor qilindi.")
         if cmd == "/help":
             return self.help(uid)
@@ -1172,6 +1186,14 @@ class Shop:
 
     def publish_one(self, now=None):
         now = int(time.time()) if now is None else now
+        # A crashed hosted worker must not leave an uncertain send permanently stuck.
+        # Never retry it automatically: Telegram may already have accepted the post.
+        stale=self.db.execute("SELECT id FROM products WHERE post='sending' AND post_at<=? LIMIT 10",(now-300,)).fetchall()
+        for old in stale:
+            with self.db:
+                changed=self.db.execute("UPDATE products SET post='check' WHERE id=? AND post='sending' AND post_at<=?",(old["id"],now-300))
+            if changed.rowcount:
+                self.best_effort(self.admin,f"Kanal posti #{old['id']} uzilib qolgan. /posts orqali tekshiring; avtomatik qayta yuborilmadi.")
         if (self.relay and not self.sync) or (self.trial and not self.sync) or self.setting("autopost") != "on":
             return
         slot = channel_post_slot(now)
@@ -1206,7 +1228,7 @@ class Shop:
             reservation=self.db.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING",
                                         (slot,str(row["id"])))
             if reservation.rowcount!=1: return
-            claim=self.db.execute("UPDATE products SET post='sending' WHERE id=? AND active=1 AND paused=0 AND post='queued'", (row["id"],))
+            claim=self.db.execute("UPDATE products SET post='sending',post_at=? WHERE id=? AND active=1 AND paused=0 AND post='queued'", (now,row["id"]))
             if claim.rowcount!=1: return
         try:
             result = self.card(int(cid), row, channel=True)

@@ -66,8 +66,10 @@ def source(shop, product_id, size, color):
 def snapshot(shop, oid, product_id, size, color):
     # Within the existing order transaction; no API usage, no schema change.
     details=source(shop,product_id,size,color)
+    manual=obj(shop,f"manual:supplier:{product_id}")
+    needs=bool(details or manual or shop.setting(f"cj:product:{product_id}") or shop.setting(f"cj:bundle:{product_id}"))
     shop.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",
-                    (f"fulfill:source:{oid}",json.dumps({"items":details},ensure_ascii=False)))
+                    (f"fulfill:source:{oid}",json.dumps({"items":details,"manual":manual,"needs_quote":needs},ensure_ascii=False)))
 
 
 def order_source(shop,row):
@@ -77,11 +79,19 @@ def order_source(shop,row):
     return source(shop,row["product"],row["size"],row["color"])
 
 
+def manual_source(shop,row):
+    saved=obj(shop,f"fulfill:source:{row['id']}")
+    if "manual" in saved:
+        return saved["manual"] if isinstance(saved["manual"],dict) else {}
+    return obj(shop,f"manual:supplier:{row['product']}")
+
 def has_manual_source(shop,row):
-    return bool(shop.setting(f"manual:supplier:{row['product']}"))
+    return bool(manual_source(shop,row))
 
 def requires_quote(shop,row):
-    return bool(order_source(shop,row) or shop.setting(f"cj:product:{row['product']}") or shop.setting(f"cj:bundle:{row['product']}") or shop.setting(f"manual:supplier:{row['product']}"))
+    saved=obj(shop,f"fulfill:source:{row['id']}")
+    if saved.get("needs_quote") is True: return True
+    return bool(order_source(shop,row) or shop.setting(f"cj:product:{row['product']}") or shop.setting(f"cj:bundle:{row['product']}") or has_manual_source(shop,row))
 
 def quote_ok(shop,row,now=None):
     if not requires_quote(shop,row): return True
@@ -189,7 +199,7 @@ def card(shop,row,statuses,next_states):
                 if data.get("order_ref"):
                     rows.append((shop.button("🚚 CJ tracking kiritish",f"acjtrack:{oid}"),))
     elif has_manual_source(shop,row):
-        m=obj(shop,f"manual:supplier:{row['product']}")
+        m=manual_source(shop,row)
         q=m.get("quote",{})
         lines.append("\nManba: "+m.get("source",""))
         from supplier_modes import link

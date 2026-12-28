@@ -112,8 +112,13 @@ def load_ui(shop,update):
                 shop.add_wizard=state.get("wizard")
             else:
                 shop.panel_step=shop.add_wizard=None
-        except (ValueError,TypeError):
+                # The import draft has a longer explicit TTL than transient navigation.
+                import admin_ui
+                admin_ui.restore_wizard(shop)
+        except (ValueError,TypeError,AttributeError):
             shop.panel_step=shop.add_wizard=None
+            import admin_ui
+            admin_ui.restore_wizard(shop)
     if int(shop.setting(f"ui:ask:{uid}","0"))>time.time():
         shop.ask_pending.add(uid)
     else:

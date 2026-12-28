@@ -54,6 +54,12 @@ def prompt(shop,row,target):
 
 def change(shop,row,target,proof_record=None):
     old=row["payment"]
+    if target in ("partial","paid"):
+        import payment_receipts
+        pending=payment_receipts.pending_proof(shop,row)
+        if pending and (not proof_record or pending.get("id")!=proof_record.get("id")):
+            shop.send(shop.admin,"Avval kutilayotgan chekni Cheklar bo‘limida bankdan tekshiring.")
+            return False
     if target not in targets(shop,row) or not guard(shop,row,target): return False
     with shop.db:
         updated=shop.db.execute("UPDATE orders SET payment=?,payment_at=? WHERE id=? AND payment=?",(target,int(time.time()),row["id"],old))

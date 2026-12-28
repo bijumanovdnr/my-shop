@@ -141,3 +141,7 @@ Buyurtmalar → buyurtma → Xarid oldi jami xarajat: haqiqiy checkout, yuqori t
 
 ### Import qoralamalari va postlar
 Telegramdagi qo‘lda import bosqichlari 7 kungacha bazada saqlanadi; server qayta ishga tushganda davom ettirish mumkin. Hisoblangan e’lonlarda har bir rang uchun mos rasm talab qilinadi. LOOK mahsuloti yo‘q yoki vaqtincha yopiq bo‘lsa, bo‘sh post vaqtida navbatdagi tasdiqlangan mahsulot chiqishi mumkin. Free Render uyg‘onishi va tashqi API bepul kvotalari kafolatlanmaydi.
+
+### Buyurtma va to‘lov barqarorligi
+Telegram ichidagi buyurtma tasdiqlash summasi 30 daqiqaga saqlanadi; narx yoki tanlov o‘zgarsa qayta tanlash talab qilinadi. Buyurtmadagi platforma manbasi va xarajat tekshiruvi talabi katalogdan mustaqil saqlanadi. Tekshirilmagan chek borida bekor qilish va chetdan to‘lov belgilash bloklanadi. Uzilib qolgan kanal posti 5 daqiqadan keyin tekshiruv holatiga o‘tadi; avtomatik takrorlanmaydi. Qoralama webhook navigatsiya vaqti tugaganida ham 7 kunlik saqlovdan tiklanadi.
+`python -m unittest discover -q` testlari mahalliy SQLite va soxta Telegram/CJ bilan to‘liq 42 variant → kanal → buyurtma → avans → tracking → qoldiq → yetkazildi zanjirini hamda imzolangan admin HTTP, to‘rtta qo‘lda ta'minotchi va xaridor savatini tekshiradi. Haqiqiy bank operatsiyasi yoki yetkazib berish sinovda bajarilmaydi. PostgreSQL qayta ochish sinovi uchun alohida mahalliy `pgserver` kerak.

@@ -128,6 +128,13 @@ def active_proof(shop,row):
     p=proof(shop,shop.setting(f"payment:stage:{row['id']}:{d[0]}","0"))
     return p if p.get("state")=="pending" else {}
 
+def pending_proof(shop,row):
+    # Even if a status changed, a real transfer may be awaiting human review.
+    for stage in ("partial","paid"):
+        p=proof(shop,shop.setting(f"payment:stage:{row['id']}:{stage}","0"))
+        if p.get("state")=="pending": return p
+    return {}
+
 def order_button(shop,row):
     d=due(shop,row)
     if d and (ready(shop,row) or active_proof(shop,row) or obj(shop,f"payment:issued:{row['id']}:{d[0]}")):
@@ -209,8 +216,11 @@ def review(shop,pid):
     row=order(shop,p["oid"],p["uid"])
     text=f"📎 Buyurtma #{p['oid']} · {shop.money(p['amount'])}\nKarta oxiri: •••• {p['last4']}\nChek holati: {p['state']}\nBankda real tushumni, summa va takrorlanmaganini tekshiring. Rasmning o‘zi to‘lovni isbotlamaydi."
     keys=[(shop.button("‹ Cheklar","paycard:5"),)]
-    if p["state"]=="pending" and due(shop,row)==(p["target"],p["amount"]):
-        keys.insert(0,(shop.button("✅ Bankdan tekshirdim",f"payaccept:{pid}"),shop.button("❌ Rad etish",f"payreject:{pid}")))
+    if p["state"]=="pending":
+        buttons=[shop.button("❌ Rad etish",f"payreject:{pid}")]
+        if due(shop,row)==(p["target"],p["amount"]):
+            buttons.insert(0,shop.button("✅ Bankdan tekshirdim",f"payaccept:{pid}"))
+        keys.insert(0,tuple(buttons))
     try:
         return shop.api.call("sendPhoto",chat_id=shop.admin,photo=p["file"],caption=text,reply_markup=shop.keys(*keys),protect_content=True)
     except Exception:
