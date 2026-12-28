@@ -31,6 +31,38 @@ class TestMultiSupplier(unittest.TestCase):
         for i,cat in enumerate(('ustki','pastki')):
             self.db.execute("INSERT INTO products(title,price,sizes,colors,category,post) VALUES(?,?,?,?,?,'queued')",(cat,150000,'["M"]','["Qora"]',cat))
         self.assertEqual(daily_look.pair(self.shop,now),[1,2])
+    def test_automatic_look_three_slots(self):
+        import test_main
+        now=test_main.POST_NOON
+        for name,cat,color in [('Ustki','ustki','Qora'),('Shim','pastki','Qora'),('Boshqa','oyoq','Qora')]:
+            self.db.execute("INSERT INTO products(title,price,sizes,colors,category,post) VALUES(?,?,?,?,?,'queued')",(name,150000,'["M"]',json.dumps([color]),cat))
+        self.shop.set_setting('autopost','on')
+        self.shop.set_setting('channel_id','-1004444')
+        for offset in (0,5*3600,8*3600,8*3600):
+            self.shop.publish_one(now+offset)
+        posts=[p for m,p in self.shop.api.actions if p.get('chat_id')==-1004444 and m.startswith('send')]
+        self.assertEqual(len(posts),3)
+        self.assertIn('Kun obrazi',posts[-1]['text'])
+        self.assertIn('start=p_1',str(posts[-1]))
+        self.assertEqual(self.shop.product(3)['post'],'queued')
+    def test_manual_drafts_are_independent(self):
+        import cj_approval
+        for pid in ('P1','P2'):
+            d={'pid':pid,'title':'Polo','variants':[],'photos':[],'expires':int(time.time())+100}
+            d['manual_review']={'fingerprint':cj_approval.manual_fingerprint(d)}
+            self.shop.set_setting('cj:manual:draft:'+pid,json.dumps(d))
+        self.assertEqual(cj_approval.candidate(self.shop,'P1',True)['pid'],'P1')
+        self.assertEqual(cj_approval.candidate(self.shop,'P2',True)['pid'],'P2')
+    def test_owner_link_capacity(self):
+        import cj_import as cj
+        from unittest.mock import Mock
+        for pid,allowed in [('P1',True),('P3',False)]:
+            db=Mock()
+            db.__enter__=Mock(return_value=db)
+            db.__exit__=Mock(return_value=False)
+            db.execute.side_effect=[Mock(**{'fetchone.return_value':None}),Mock(),Mock(**{'fetchone.return_value':{'value':'[]'}}),Mock(**{'fetchone.return_value':{'value':json.dumps({'P1':999,'P2':999})}}),Mock(),Mock()]
+            with patch('storage.Postgres',return_value=db):
+                self.assertEqual(cj.reserve_cj_call('fake',now=1000,owner_link=pid),allowed)
     def test_web_admin_unauthenticated(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'test.db';db=sqlite3.connect(path);Shop(db,FakeTelegram(),1,'@test_channel','DonWearTestBot');db.close()
