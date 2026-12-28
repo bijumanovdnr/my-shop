@@ -211,7 +211,7 @@ class Shop:
     def send(self, chat, message, screen=None, **args):
         if screen is None:
             actions=[b.get("callback_data","").split(":")[0] for row in args.get("reply_markup",{}).get("inline_keyboard",[]) for b in row]
-            screen=bool(actions) and all(a=="manage" or a.startswith("cj") or a.startswith("aw") or a in ("aprods","aprod","aorders","menu","acolors","acolor","acolorpage","acolorsave") for a in actions)
+            screen=bool(actions) and all(a=="manage" or a.startswith("cj") or a.startswith("aw") or a in ("aprods","aprod","aorders","apostlist","apostnow","menu","acolors","acolor","acolorpage","acolorsave") for a in actions)
         if chat == self.admin and "reply_markup" not in args:
             args["reply_markup"] = self.keys((self.button("⚙️ Boshqaruv", "manage:0"),))
         return (self.screen if screen and chat==self.admin else self.api.call)("sendMessage", chat_id=chat, text=message, **args)
@@ -229,6 +229,15 @@ class Shop:
     @staticmethod
     def button(label, data):
         return {"text": label, "callback_data": data}
+
+    def post_product_keys(self, pid):
+        row = self.product(pid)
+        rows = []
+        if row and not row["paused"] and row["post"] in ("off", "queued") and not row["post_id"]:
+            rows.append((self.button("📣 Hozir kanalga chiqarish", f"apostnow:{pid}"),))
+        rows.append((self.button("🛍 Mahsulot", f"aprod:{pid}"),))
+        rows.append((self.button("‹ Mahsulotlar", "manage:24"),))
+        return self.keys(*rows)
 
     def clear_legacy_keyboard(self, uid):
         """Telegram requires a separate message to remove an old reply keyboard."""
@@ -516,7 +525,7 @@ class Shop:
         if action in ("awcat","awskip","awphotos","awreset","awconfirm","awweight","awauto","awweightback","awcostedit"):
             if uid != self.admin: return
             return admin_ui.wizard_callback(self,action,int(value),extras,update["update_id"])
-        if action.startswith("a") and action in ("aprods","aorders","aprod","aorder","astatus","acost","aprice","asale","aphoto","ahide","ahideok","acjref","acjtrack","acjcost","apay","apayok","aresume","aresumeok","acolors","acolor","acolorpage","acolorsave"):
+        if action.startswith("a") and action in ("aprods","aorders","aprod","apostlist","apostnow","aorder","astatus","acost","aprice","asale","aphoto","ahide","ahideok","acjref","acjtrack","acjcost","apay","apayok","aresume","aresumeok","acolors","acolor","acolorpage","acolorsave"):
             if uid != self.admin: return
             self.panel_step = None
             self.add_wizard = None
@@ -872,7 +881,7 @@ class Shop:
                     select="SELECT value FROM settings WHERE key=?"+(" FOR UPDATE" if self.persistent else "")
                     old=self.db.execute(select,(lock,)).fetchone()["value"]
                     if old:
-                        return self.send(self.admin,"Bu EPROLO mahsuloti avval katalogga qo‘shilgan: #"+old+". Takrorlanmadi.")
+                        return self.send(self.admin,"Bu EPROLO mahsuloti avval katalogga qo‘shilgan: #"+old+". Takrorlanmadi.",reply_markup=self.post_product_keys(int(old)),screen=True)
                 self.db.execute("INSERT INTO products(id,title,price,sizes,colors,photo,post,source,category)"
                     " VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source) DO NOTHING", (source if self.relay else None, parts[0], int(parts[1]), json.dumps(options[0]),
                     json.dumps(options[1]), photo, "queued" if queued else "off", source, category))
@@ -889,7 +898,7 @@ class Shop:
             return self.send(self.admin, f"✅ Mahsulot #{pid} muvaffaqiyatli qo‘shildi!\n\n"
                 f"🛍 {parts[0]}\n💰 {self.money(int(parts[1]))}\n"
                 "Katalog va saytda ko‘rishingiz mumkin. /shop"
-                + (" Kanal navbatiga qo‘shildi." if queued else ""))
+                + (" Kanal navbatiga qo‘shildi." if queued else ""), reply_markup=self.post_product_keys(pid), screen=True)
         if cmd == "/hide":
             if not re.fullmatch(r"[0-9]{1,18}", arg):
                 return self.send(self.admin, "Ishlatish: /hide 12")
@@ -904,18 +913,16 @@ class Shop:
             return self.orders(self.admin, admin=True)
         if cmd == "/posts":
             rows = self.db.execute("SELECT id,title,post FROM products ORDER BY id DESC LIMIT 15").fetchall()
-            return self.send(self.admin, "📅 12:00 · 17:00 · 20:00 (Toshkent)\nKuniga 3 tagacha, ortig‘i ertangi navbatga.\n\n"+("\n".join(f"#{p['id']} {p['title']}: {p['post']}" for p in rows)
-                             or "Hali mahsulot yo‘q."))
+            return self.send(self.admin, "📅 12:00 · 17:00 · 20:00 (Toshkent)\nAvtomatik: kuniga 3 tagacha, ortig‘i ertangi navbatga. Qo‘lda chiqarish alohida.\n\n"+("\n".join(f"#{p['id']} {p['title']}: {p['post']}" for p in rows)
+                             or "Hali mahsulot yo‘q."), reply_markup=self.keys((self.button("📣 Hozir kanalga chiqarish","apostlist:0"),),(self.button("‹ Kanal","manage:28"),)))
         if cmd in ("/retry", "/markposted"):
             if not re.fullmatch(r"[0-9]{1,18}", arg):
                 return self.send(self.admin, f"Ishlatish: {cmd} 12")
-            if cmd == "/retry" and self.setting("autopost") != "on":
-                return self.send(self.admin, "Avval /autopost on.")
-            target = "queued" if cmd == "/retry" else "sent"
+            target = ("queued" if self.setting("autopost") == "on" else "off") if cmd == "/retry" else "sent"
             with self.db:
                 cur = self.db.execute("UPDATE products SET post=?,post_at=0 WHERE id=? AND active=1 AND post='check'",
                                       (target, arg))
-            return self.send(self.admin, "Yangilandi." if cur.rowcount else "Tekshiriladigan post topilmadi.")
+            return self.send(self.admin, "Yangilandi." if cur.rowcount else "Tekshiriladigan post topilmadi.",reply_markup=self.post_product_keys(int(arg)) if cur.rowcount else self.keys((self.button("‹ Kanal","manage:28"),)))
         if cmd == "/status":
             match = re.fullmatch(r"([0-9]{1,18}) (qabul|yolda|tayyor|yetkazildi|bekor)", arg)
             if not match:
@@ -1205,6 +1212,71 @@ class Shop:
         self.set_setting(key,str(row["id"]))
         LOG.info("Existing polo channel post notice updated without reposting.")
 
+    def publish_now(self, pid, now=None):
+        """Owner-requested post. Does not enable autopost or spend a scheduled slot."""
+        now = int(time.time()) if now is None else now
+        row = self.product(pid)
+        if not row or row["paused"]:
+            return "⛔ Mahsulot faol emas."
+        if row["post"] == "sent" or row["post_id"]:
+            return "✅ Mahsulot avval kanalga chiqarilgan. Takrorlanmadi."
+        if row["post"] in ("sending", "check"):
+            return "⏳ Post yuborilmoqda yoki tasdiqlanishi kerak. Takrorlanmadi. /posts"
+        if row["post"] not in ("queued", "off"):
+            return "⛔ Post holatini tekshiring. /posts"
+        if row["post_at"] > now:
+            return "⏳ Telegram kutishni so‘radi. Keyinroq urinib ko‘ring."
+        if self.trial and not self.relay:
+            return "⛔ Sinov rejimida kanalga yuborish yopiq."
+        cid = self.setting("channel_id")
+        if not self.sync or not re.fullmatch(r"-[0-9]{1,20}", cid):
+            try:
+                validated = self.validate_channel()
+            except TelegramError:
+                validated = None
+            if not validated or (cid and cid != str(validated)):
+                return "⛔ Kanal tekshirilmadi. Botda post joylash huquqi bo‘lsin."
+            self.set_setting("channel_id", validated)
+            self.sync = True
+            cid = str(validated)
+        with self.db:
+            claimed = self.db.execute(
+                "UPDATE products SET post='sending',post_at=? WHERE id=? AND active=1 AND paused=0 "
+                "AND post=? AND post_id IS NULL AND post_at<=? RETURNING *",
+                (now, pid, row["post"], now)).fetchone()
+        if not claimed:
+            return "⏳ Mahsulot holati o‘zgargan. Takrorlanmadi; qayta ochib tekshiring."
+        result = self._publish_claimed(claimed, now, int(cid), retry_state=row["post"])
+        if result == "sent":
+            return "✅ Mahsulot kanalga chiqarildi. Avtomatik navbatda takrorlanmaydi."
+        if result == "retry":
+            return "⏳ Telegram vaqtincha chekladi. Keyinroq urinib ko‘ring."
+        return "⚠️ Yuborish tasdiqlanmadi. Kanalni tekshiring; avtomatik takrorlanmaydi. Kanalda yo‘q bo‘lsa /retry "+str(pid)+", chiqqan bo‘lsa /markposted "+str(pid)+". "
+
+    def _publish_claimed(self, row, now, cid, slot=None, retry_state="queued"):
+        """Shared sending state machine; uncertainty is never silently retried."""
+        try:
+            result = self.card(cid, row, channel=True)
+            if not isinstance(result, dict) or not result.get("message_id"):
+                raise TelegramError()
+        except TelegramError as exc:
+            with self.db:
+                if exc.code == 429:
+                    self.db.execute("UPDATE products SET post=?,post_at=? WHERE id=? AND post='sending'",
+                                    (retry_state, now + max(60, int(exc.retry_after or 0)), row["id"]))
+                    if slot:
+                        self.db.execute("DELETE FROM settings WHERE key=? AND value=?", (slot,str(row["id"])))
+                else:
+                    self.db.execute("UPDATE products SET post='check' WHERE id=? AND post='sending'", (row["id"],))
+            if exc.code != 429 and slot:
+                self.best_effort(self.admin, f"Kanal posti #{row['id']} tasdiqlanmadi. /posts orqali ko‘ring. "
+                    f"Kanalda bo‘lmasa /retry {row['id']}, chiqqan bo‘lsa /markposted {row['id']}.")
+            return "retry" if exc.code == 429 else "check"
+        with self.db:
+            self.db.execute("UPDATE products SET post='sent',post_id=? WHERE id=?",
+                            (result["message_id"], row["id"]))
+        return "sent"
+
     def publish_one(self, now=None):
         now = int(time.time()) if now is None else now
         # A crashed hosted worker must not leave an uncertain send permanently stuck.
@@ -1249,25 +1321,11 @@ class Shop:
             reservation=self.db.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING",
                                         (slot,str(row["id"])))
             if reservation.rowcount!=1: return
-            claim=self.db.execute("UPDATE products SET post='sending',post_at=? WHERE id=? AND active=1 AND paused=0 AND post='queued'", (now,row["id"]))
-            if claim.rowcount!=1: return
-        try:
-            result = self.card(int(cid), row, channel=True)
-        except TelegramError as exc:
-            with self.db:
-                if exc.code == 429:
-                    self.db.execute("UPDATE products SET post='queued',post_at=? WHERE id=?",
-                                    (now + max(60, int(exc.retry_after or 0)), row["id"]))
-                    self.db.execute("DELETE FROM settings WHERE key=? AND value=?", (slot,str(row["id"])))
-                else:
-                    self.db.execute("UPDATE products SET post='check' WHERE id=?", (row["id"],))
-            if exc.code != 429:
-                self.best_effort(self.admin, f"Kanal posti #{row['id']} tasdiqlanmadi. /posts orqali ko‘ring. "
-                    f"Kanalda bo‘lmasa /retry {row['id']}, chiqqan bo‘lsa /markposted {row['id']}.")
-            return
-        with self.db:
-            self.db.execute("UPDATE products SET post='sent',post_id=? WHERE id=?",
-                            (result["message_id"], row["id"]))
+            claimed=self.db.execute("UPDATE products SET post='sending',post_at=? WHERE id=? AND active=1 AND paused=0 AND post='queued' AND post_id IS NULL AND post_at<=? RETURNING *", (now,row["id"],now)).fetchone()
+            if not claimed:
+                self.db.execute("DELETE FROM settings WHERE key=? AND value=?", (slot,str(row["id"])))
+                return
+        self._publish_claimed(claimed, now, int(cid), slot=slot)
 
 
 def main():
