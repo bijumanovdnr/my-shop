@@ -13,7 +13,12 @@ def pair(shop,now):
     def score(a,b):
         x=set(c.casefold() for c in json.loads(a['colors'])); y=set(c.casefold() for c in json.loads(b['colors']))
         return (bool(x&y),bool(x&neutral and y&neutral),-(a['price']+b['price']))
-    a,b=max(((a,b) for a in top for b in bottom),key=lambda p:score(*p))
+    def gender(row):
+        name=row['title'].casefold()
+        return 'men' if 'erkak' in name else 'women' if 'ayol' in name else ''
+    options=[(a,b) for a in top for b in bottom if not (gender(a) and gender(b) and gender(a)!=gender(b)) and any(score(a,b)[:2])]
+    if not options: return None
+    a,b=max(options,key=lambda p:score(*p))
     return [int(a['id']),int(b['id'])]
 def prompt(shop,now):
     ids=pair(shop,now)
@@ -31,8 +36,16 @@ def confirm(shop,now):
     shop.set_setting(k,json.dumps(ids))
     return shop.send(shop.admin,'LOOK tasdiqlandi: '+k.split(':')[-1]+'. Avtopost yoqilgan bo‘lishi kerak.')
 def selected(shop,now):
-    ids=json.loads(shop.setting(key(now),'[]'))
+    k=key(now)
+    ids=json.loads(shop.setting(k,'[]'))
     h=datetime.fromtimestamp(now,TZ).hour
+    # Only already approved and queued products. No extra supplier or AI requests.
+    if not ids and h==12 and shop.setting('look:auto','on')=='on' and not shop.db.execute("SELECT id FROM products WHERE active=1 AND paused=0 AND post='queued' AND category='look' LIMIT 1").fetchone():
+        proposed=pair(shop,now)
+        if proposed:
+            with shop.db:
+                shop.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",(k,json.dumps(proposed)))
+            ids=json.loads(shop.setting(k,'[]'))
     if len(ids)!=2 or h not in HOURS:return None
     return ids,h
 def post(shop,ids,cid):
