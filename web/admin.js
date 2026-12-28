@@ -1,0 +1,15 @@
+'use strict';
+const $=id=>document.getElementById(id), app=window.Telegram?.WebApp;
+const auth=app?.initData;
+let nonce=crypto.randomUUID();
+function body(){return Object.fromEntries(['provider','link','title','category','sizes','colors','cost','sale'].map(k=>[k,$(k).value]));}
+async function request(route,data){const res=await fetch('/api/admin'+route,{method:data?'POST':'GET',headers:{Authorization:'tma '+(auth||''),'Content-Type':'application/json'},...(data?{body:JSON.stringify(data)}:{})});const p=await res.json();if(!res.ok)throw Error(p.error||'Xato');return p;}
+const hints={'CJdropshipping':'CJ havolasidan avtomatik import uchun botga havolani yuboring. Bu shakl qo‘lda: USD 7.01 1.43 500','EPROLO':'API avtomatik rejimi hozircha o‘chiq. USD 10 1.77 750','Pinduoduo':'Yuan narxi va ixtiyoriy gramm: 39.8 700','Panda Market':'Narx, ichki logistika, gramm, kargo $/kg: 150960 11100 700 8.90','Erkin':'Narx so‘m, ichki logistika so‘m, gramm, kargo $/kg: 100000 0 500 9.49'};
+function fill(list,rows,format){list.replaceChildren();for(const r of rows){const el=document.createElement('div');el.className='item';el.textContent=format(r);list.append(el);}}
+async function refresh(){const p=await request('');if(!$('provider').options.length)for(const x of p.providers){const o=document.createElement('option');o.value=o.textContent=x;$('provider').append(o);} $('hint').textContent=hints[$('provider').value];fill($('productlist'),p.products,r=>`#${r.id} · ${r.title}\n${r.price.toLocaleString()} so‘m · ${r.post}\n${r.source}`);fill($('orderlist'),p.orders,r=>`#${r.id} · ${r.title}\n${r.size} / ${r.color} × ${r.quantity}\n${r.status} · ${r.payment}`);$('panel').hidden=false;$('status').textContent='Admin tasdiqlandi.';}
+$('provider').onchange=()=>{$('hint').textContent=hints[$('provider').value];$('sale').value='';};
+for(const nav of document.querySelectorAll('nav button'))nav.onclick=()=>{for(const id of ['add','products','orders'])$(id).hidden=id!==nav.dataset.tab;};
+$('quote').onclick=async()=>{try{const q=await request('/quote',body());$('sale').value=q.sale;$('result').textContent=`Zaxirali tannarx: ${q.high.toLocaleString()} so‘m · Foyda: ${q.profit.toLocaleString()} so‘m`;}catch(e){$('result').textContent=e.message;}};
+function encode(f){return new Promise((resolve,reject)=>{if(f.size>2000000)return reject(Error('Har rasm 2 MB gacha.'));const r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=reject;r.readAsDataURL(f);});}
+$('form').onsubmit=async e=>{e.preventDefault();$('save').disabled=true;try{const fs=[...$('images').files];if(!fs.length||fs.length>10)throw Error('1–10 ta rasm yuklang.');const images=await Promise.all(fs.map(encode));const p=await request('/create',{...body(),images,queue:$('queue').checked,nonce});$('result').textContent='Saqlandi: #'+p.id;$('form').reset();nonce=crypto.randomUUID();await refresh();}catch(e){$('result').textContent=e.message;}finally{$('save').disabled=false;}};
+app?.ready();refresh().catch(e=>$('status').textContent='Bu panelni Telegram botdagi admin tugmasidan oching. '+e.message);
