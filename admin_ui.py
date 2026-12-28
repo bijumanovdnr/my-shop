@@ -22,6 +22,23 @@ SECTIONS = {
 STATUS_CODES = ("qabul", "yolda", "tayyor", "yetkazildi", "bekor")
 
 
+def persist_wizard(shop):
+    w=shop.add_wizard
+    if w:
+        shop.set_setting("admin:import:draft",json.dumps({"wizard":w,"at":int(time.time())},ensure_ascii=False))
+    elif shop.setting("admin:import:draft"):
+        shop.set_setting("admin:import:draft","")
+
+def restore_wizard(shop):
+    try:
+        saved=json.loads(shop.setting("admin:import:draft","{}"))
+        w=saved.get("wizard")
+        if isinstance(w,dict) and type(w.get("nonce")) is int and 0<=int(time.time())-saved.get("at",0)<7*86400:
+            shop.add_wizard=w
+            shop.panel_step=None if w.get("stage") in ("confirm","category") else ("wizard",w["nonce"])
+    except (ValueError,TypeError,AttributeError):
+        pass
+
 def menu(shop, section=0):
     shop.panel_step = None
     shop.add_wizard = None
@@ -55,13 +72,14 @@ def menu(shop, section=0):
         desc += "\nKargo: " + (cj_import.cargo_label(shop) if shop.setting("cj:cargo:rate") else f"${tariff['cargo']}/kg" if tariff else "belgilanmagan")
         if shop.setting("cj:cargo:provider"):
             desc += "\n" + cj_import.cargo_notice(shop)
-        desc += "\nXitoy ichki yetkazish: CJ’dan avtomatik, har bir variant tanlanganda. 30 daqiqalik kesh; javob bo‘lmasa e’lon qilinmaydi."
+        desc += "\nXitoy ichki yetkazish: CJ’dan avtomatik, aniq SKU bo‘yicha navbatda hisoblanadi. Limit yetmasa taxminiy narxni alohida tasdiqlash mumkin. To‘lovdan oldin aniq xarajat tekshiriladi."
         desc += "\nYagona xarajat zaxirasi: 12% · Ustama: "+str(shop.setting("cj:margin") or tariff.get("margin","belgilanmagan"))+"%"
         desc += "\nOmbor: " + ("tasdiqlangan" if warehouse else "tasdiqlanmagan")
         desc += "\nXitoy ombor manzili: " + ("saqlangan" if shop.setting("cj:warehouse:address") else "kiritilmagan")
         desc += "\n\nFaqat qoralama saralanadi. 🧪 Dastlabki 3 tavsiya sinov uchun. Narxlar zaxira bilan; xariddan avval haqiqiy xarajat tekshiriladi. Siz tasdiqlamaguncha e’lon qilinmaydi."
         rows = [(key("✨ AI tavsiyalari", 14), key("📋 Guruh", 17)),
                 (key("🔎 Yangi qidiruv", 44), key("🔔 CJ nazorati", 45)),
+                (shop.button("⏳ Narxlash navbati","cjqueue:0"),),
                 (key("🗓 Mavsum tanlash", 8), key("👥 Auditoriya", 18)),
                 (key("Importni o‘chirish" if enabled else "Importni yoqish", 33 if enabled else 32),),
                 (key("AI ni o‘chirish" if ai else "AI ni yoqish", 35 if ai else 34),),
@@ -522,8 +540,13 @@ def wizard_gallery(w):
 
 
 def wizard_review(shop):
-    w=shop.add_wizard; w["stage"]="confirm"; shop.panel_step=None
+    w=shop.add_wizard
     photos,mapping=wizard_gallery(w)
+    if w.get("calculated") and len(mapping)<len(w["colors"].split(",")):
+        w["stage"]="photo"
+        missing=[c for i,c in enumerate(w["colors"].split(",")) if str(i) not in mapping]
+        return wizard_photo_prompt(shop,"Rasm yetishmaydi: "+", ".join(missing)+". Har bir rang uchun rasm yuboring.")
+    w["stage"]="confirm"; shop.panel_step=None
     w["photo"]=photos[0] if photos else None
     w["gallery"]=photos[1:]
     w["colorphotos"]=mapping

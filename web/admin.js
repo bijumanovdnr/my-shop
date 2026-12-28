@@ -95,7 +95,7 @@ zone.addEventListener('dragover',e=>{e.preventDefault();zone.classList.add('drag
 zone.addEventListener('dragleave',()=>zone.classList.remove('drag'));
 zone.addEventListener('drop',e=>{e.preventDefault();zone.classList.remove('drag');addPhotos(e.dataTransfer.files);});
 $('form').onsubmit=async e=>{e.preventDefault();if(saving||$('provider').value==='CJdropshipping')return;if(previewKey!==quoteKey()){await calculate();return;}saving=true;$('save').disabled=true;try{
-  await imageWork;renderPhotos();if(!photos.length)throw Error('1–10 ta rasm yuklang.');
+  await imageWork;renderPhotos();if(!photos.length)throw Error('1–10 ta rasm yuklang.');if(photos.length<$('colors').value.split(',').filter(x=>x.trim()).length)throw Error('Har bir rang uchun mos rasm yuklang.');
   const images=photos.map(data=>data.split(',')[1]);const p=await request('/create',{...body(),images,queue:$('queue').checked,nonce});
   $('result').textContent='Saqlandi: #'+p.id;$('form').reset();previewKey='';quoteVersion++;photos.length=0;nonce=crypto.randomUUID();await refresh();
 }catch(e){$('result').textContent=e.message;}finally{saving=false;$('save').disabled=false;renderPhotos();}};

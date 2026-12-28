@@ -331,6 +331,73 @@ class ApprovalTests(unittest.TestCase):
         self.assertIn('o‘zgargan',self.api.actions[-1][1]['text'])
         self.assertEqual(self.count(),0)
 
+    def test_42_variants_low_quota_estimated_one_listing_and_checkout_gate(self):
+        import time
+        import fulfillment
+        options=[f'{c}-{z}' for c in ('White','Black','Grey','Camel','Khaki','Navy') for z in ('M','L','XL','2XL','3XL','4XL','5XL')]
+        self.set_variants(options)
+        self.app.set_setting('cj:all:calls',json.dumps([int(time.time())]*33))
+        self.click(1,self.select_variant())
+        self.assertIn('42 ta variant',self.api.actions[-1][1]['caption'])
+        self.assertTrue(self.app.setting('cj:pricing:P1'))
+        estimate=self.button(1,0)
+        self.click(2,estimate)
+        self.assertEqual(self.count(),0)
+        with patch('cj_import.usd_rate',return_value='12500'):
+            self.click(1,estimate)
+            self.assertIn('Taxminiy narx',self.api.actions[-1][1]['caption'])
+            self.assertIn('42 variant',self.api.actions[-1][1]['caption'])
+            ok=self.button()
+            self.click(1,ok)
+        self.assertEqual(self.count(),1)
+        self.app._cj.detail.assert_not_called()
+        self.app._cj.domestic_freight.assert_not_called()
+        pid=self.db.execute('SELECT id FROM products').fetchone()[0]
+        self.assertEqual(len(json.loads(self.app.setting('variantpairs:'+str(pid)))),42)
+        self.assertTrue(json.loads(self.app.setting('cj:product:'+str(pid)))['estimated'])
+        self.assertFalse(fulfillment.quote_ok(self.app,{'id':123,'product':pid,'size':'M','color':'Oq','price':300000,'quantity':1}))
+        self.assertEqual(len(self.channel_posts()),0)
+        self.app.publish_one(test_main.POST_NOON)
+        self.assertIn('Narx taxminiy',str(self.channel_posts()))
+        self.assertEqual(self.count(),1)
+
+    def test_progressive_queue_and_historical_freight(self):
+        import time
+        import cj_freight
+        options=[f'{c}-{z}' for c in ('Black','White') for z in ('S','M','L','XL','2XL','3XL')]
+        self.set_variants(options)
+        now=int(time.time())
+        self.app.set_setting('cj:all:calls',json.dumps([now]*62))
+        self.click(1,self.select_variant())
+        token=self.button()
+        # No supplier request while capped. The durable job continues in batches.
+        cj_approval.process_pricing_queue(self.app,self.app._cj,self.api,1,now)
+        self.app._cj.domestic_freight.assert_not_called()
+        self.app.set_setting('cj:all:calls','[]')
+        cj_approval.process_pricing_queue(self.app,self.app._cj,self.api,1,now)
+        self.assertEqual(self.app._cj.domestic_freight.call_count,6)
+        for v in self.raw['variants'][:6]:
+            cache=json.loads(self.app.setting('cj:freight:'+v['vid']))
+            cache['at']-=cj_freight.TTL+1
+            self.app.set_setting('cj:freight:'+v['vid'],json.dumps(cache))
+        cj_approval.process_pricing_queue(self.app,self.app._cj,self.api,1,now)
+        self.assertEqual(self.app._cj.domestic_freight.call_count,12)
+        self.assertIn('12 variant narxlandi',self.api.actions[-1][1]['text'])
+        self.assertTrue(json.loads(self.app.setting('cj:pricing:P1'))['notified'])
+        self.assertEqual(self.count(),0)
+        with patch('cj_import.usd_rate',return_value='12500'):
+            self.click(1,token)
+        self.assertIn('Taxminiy narx',self.api.actions[-1][1]['caption'])
+        self.assertEqual(self.app._cj.domestic_freight.call_count,12)
+
+    def test_owner_selected_ai_uses_global_budget_not_link_slot(self):
+        client=cj_import.Client(key='fake')
+        self.app._cj=client
+        selected=cj_approval.select_client(self.app,owner_review=True)
+        self.assertTrue(selected.owner_review)
+        self.assertIsNone(selected.owner_link)
+        self.assertFalse(selected.background)
+
     def test_manual_link_strict_host(self):
         for url in ['http://cjdropshipping.com/product/coat-p-P1.html','https://cjdropshipping.com.evil.test/product/a-p-P1.html','https://a@cjdropshipping.com/product/coat-p-P1.html','https://cjdropshipping.com/product/coat-p-P1.html/extra','https://cjdropshipping.com:8080/product/coat-p-P1.html']:
             self.assertIsNone(cj_import.link_pid(url))

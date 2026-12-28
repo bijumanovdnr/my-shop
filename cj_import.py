@@ -172,20 +172,22 @@ class Client:
     def __init__(self, key=None, background=False):
         self.background = background
         self.owner_link = None
+        self.owner_review = False  # explicit admin-selected catalogue draft
         self.key = key if key is not None else os.environ.get("CJ_API_KEY", "")
         self.token = None
+        self.token_at = 0
         self.last = 0
         self.opener = urllib.request.build_opener(NoRedirect())
 
     def request(self, route, params=None, body=None, auth=True):
         if not self.key:
             raise CJError("CJ API kaliti sozlanmagan.")
-        if auth and not self.token:
+        if auth and (not self.token or (self.token_at and time.monotonic()-self.token_at>86400)):
             self.authenticate()
         db_url=os.environ.get("DONWEAR_DATABASE_URL")
         if db_url:
             try:
-                allowed=reserve_cj_call(db_url,background=self.background or not self.owner_link,owner_link=self.owner_link)
+                allowed=reserve_cj_call(db_url,background=self.background or not (self.owner_link or self.owner_review),owner_link=self.owner_link)
             except Exception:
                 raise CJQuotaError("CJ limitini tekshirib bo‘lmadi; xavfsizlik uchun so‘rov yuborilmadi.") from None
             if not allowed:
@@ -203,6 +205,7 @@ class Client:
             with self.opener.open(req, timeout=12) as response:
                 obj = json.loads(response.read(4_000_001))
         except urllib.error.HTTPError as err:
+            if err.code in (401,403): self.token=None
             # Only an explicit documented product error, never HTTP 404 alone.
             if route=="product/query" and err.code in (400,404):
                 try: code=json.loads(err.read(8192)).get("code")
@@ -224,6 +227,7 @@ class Client:
         if not isinstance(data,dict) or not isinstance(data.get("accessToken"),str) or not data["accessToken"]:
             raise CJError("CJ access token olinmadi.")
         self.token = data["accessToken"]
+        self.token_at = time.monotonic()
 
     def search(self, query, page=1):
         if not isinstance(page,int) or not 1<=page<=4: raise CJError("Qidiruv sahifasi noto‘g‘ri.")
@@ -454,6 +458,8 @@ def limit_status(store,now):
     links={k:v for k,v in json.loads(store.setting("cj:owner:links","{}")).items() if v>now-86400}
     lines.append(f"CJ maxsus havola: {2-len(links)}/2 yangi havola (24 soat). Qayta tekshiruv ham umumiy 64 so‘rovdan olinadi.")
     if len(links)==2: lines.append("Keyingi yangi havola: "+local_when(min(links.values())+86400))
+    queued=store.db.execute("SELECT count(*) AS n FROM settings WHERE key LIKE 'cj:pricing:%'").fetchone()["n"] if hasattr(store,"db") else 0
+    if queued: lines.append(f"CJ narxlash navbati: {queued} ta qoralama. Admin tanlagan qoralamalar jami chegaradan foydalanadi.")
     lines.append("EPROLO: qo‘lda qo‘shish faol; avtomatik API limiti va Shenzhen yetkazishi tasdiqlanmaguncha o‘chiq.")
     if store.setting("cj:search:status"):
         lines.append("Oxirgi CJ holati: "+store.setting("cj:search:status"))
@@ -756,15 +762,20 @@ def startup_probe(db_url, api=None, admin=None):
                 db.execute("UPDATE settings SET value=? WHERE key=?",(json.dumps(runs+[now]),"cj:search:runs"))
                 db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("cj:next",str(now+MIN_SEARCH_INTERVAL)))
                 return True
+    background_client=Client(background=True)
+    pricing_client=Client(background=False)
+    pricing_client.owner_review=True
     while True:
         try:
             store=Store()
             prune_drafts(store,int(time.time()))
+            import cj_approval
+            cj_approval.process_pricing_queue(store,pricing_client,api,admin)
             previous=store.setting("cj:batch")
             LOG.info("CJ scheduled check enabled=%s next=%s",store.setting("cj:enabled","on")=="on",
                      store.setting("cj:next","0"))
             try:
-                batch(store,Client(background=True),int(time.time()))
+                batch(store,background_client,int(time.time()))
             except Exception as exc:
                 LOG.warning("CJ search failed: %s",type(exc).__name__)
             current=store.setting("cj:batch")

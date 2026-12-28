@@ -6,6 +6,7 @@ from decimal import Decimal
 import cj_import as cj
 
 TTL = 1800
+STAGED_TTL = 7 * 86400  # historical draft pricing only, never final checkout
 
 def tariff(shop):
     old = json.loads(shop.setting("cj:tariff", "{}"))
@@ -42,7 +43,7 @@ def parse(rows):
     cost,name,days=min(options)
     return {"usd":format(cost.normalize(),"f") if cost else "0","method":name,"days":days}
 
-def cached(shop,variant,config,now=None):
+def cached(shop,variant,config,now=None,max_age=TTL):
     """Read only an unexpired quote for this exact SKU and warehouse."""
     now=int(time.time()) if now is None else now
     vid=variant["vid"]
@@ -52,7 +53,7 @@ def cached(shop,variant,config,now=None):
     key="cj:freight:"+vid
     try: cached=json.loads(shop.setting(key,"{}"))
     except (ValueError,TypeError): cached={}
-    if isinstance(cached,dict) and cached.get("identity")==identity and type(cached.get("at")) is int and 0<=now-cached["at"]<TTL:
+    if isinstance(cached,dict) and cached.get("identity")==identity and type(cached.get("at")) is int and 0<=now-cached["at"]<max_age:
         freight=cached.get("quote",{})
         if isinstance(freight,dict) and freight.get("method") and freight.get("usd") is not None:
             cj.number(freight["usd"])
@@ -75,7 +76,7 @@ def get(shop,client,variant,config,now=None):
     # One row per VID; lazily remove expired entries to keep storage bounded.
     with shop.db:
         for row in shop.db.execute("SELECT key,value FROM settings WHERE key LIKE 'cj:freight:%'").fetchall():
-            try: expired=now-json.loads(row["value"]).get("at",0)>=TTL
+            try: expired=now-json.loads(row["value"]).get("at",0)>=STAGED_TTL
             except (TypeError,ValueError,AttributeError): expired=True
             if expired: shop.db.execute("DELETE FROM settings WHERE key=?",(row["key"],))
         shop.set_setting(key,json.dumps({"identity":identity,"at":now,"quote":freight},ensure_ascii=False))

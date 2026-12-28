@@ -161,6 +161,7 @@ class Shop:
         if self.persistent:
             db.initialize()
             loyalty.initialize(db)
+            admin_ui.restore_wizard(self)
             return
         db.row_factory = sqlite3.Row
         db.executescript("""
@@ -186,6 +187,7 @@ class Shop:
         """)
         web_orders.migrate(db)
         loyalty.initialize(db)
+        admin_ui.restore_wizard(self)
 
     def remove_admin_message(self,message_id):
         if type(message_id) is not int or message_id<=0: return
@@ -324,7 +326,7 @@ class Shop:
         if description:
             text += "\n\n"+description
         bundle=self.setting("cj:bundle:"+str(p["id"]))
-        if bundle or self.setting("cj:product:"+str(p["id"])):
+        if bundle or self.setting("cj:product:"+str(p["id"])) or self.setting("manual:supplier:"+str(p["id"])):
             text += "\nTasdiqlanmaguncha pul yubormang."
         if bundle:
             info=json.loads(bundle)
@@ -343,6 +345,7 @@ class Shop:
                     lines.append("To‘plam chegirmasi: 5%")
                 else:
                     if description and len(description)<=80: lines.append(description)
+                    if cjmeta.get("estimated"): lines.append("Narx taxminiy · yakuniy xarajat tasdiqlanadi.")
                     sizes,colors=json.loads(p["sizes"]),json.loads(p["colors"])
                     pairs=json.loads(self.setting("variantpairs:"+str(p["id"]),"[]"))
                     lines.extend(["📏 "+", ".join(sizes)+(" (rangga qarab)" if pairs and len(pairs)<len(sizes)*len(colors) else ""),
@@ -612,7 +615,7 @@ class Shop:
             if uid != self.admin: return
             import cj_approval
             return cj_approval.list_reviews(self,num)
-        if action in ("cjview", "cjvariant", "cjretry", "cjapprove", "cjreject", "cjrestore", "cjcancel", "cjsave", "cjgroup", "cjclear", "cjlook", "cjlookok"):
+        if action in ("cjview", "cjvariant", "cjretry", "cjestimate", "cjwaitcancel", "cjqueue", "cjapprove", "cjreject", "cjrestore", "cjcancel", "cjsave", "cjgroup", "cjclear", "cjlook", "cjlookok"):
             if uid != self.admin: return
             import cj_approval
             return cj_approval.callback(self,action,num,extras,update["update_id"])
@@ -968,6 +971,14 @@ class Shop:
 
 
     def handle(self, update):
+        event=update.get("callback_query") or update.get("message") or {}
+        is_owner=event.get("from",{}).get("id")==self.admin
+        try:
+            return self._handle(update)
+        finally:
+            if is_owner: admin_ui.persist_wizard(self)
+
+    def _handle(self, update):
         self._admin_screen_origin=None
         post = update.get("channel_post") or update.get("edited_channel_post")
         if post:
@@ -1168,19 +1179,20 @@ class Shop:
             return
         import daily_look
         plan=daily_look.selected(self,now)
+        row=None
         if plan:
             ids,hour=plan
             if hour==20:
                 cid=self.setting("channel_id")
                 if not re.fullmatch(r"-[0-9]{1,20}",cid): return
-                if not all(self.product(i) and self.product(i)["post"]=="sent" for i in ids): return
-                with self.db:
-                    if self.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",(slot,"look")).rowcount!=1:return
-                try: daily_look.post(self,ids,int(cid))
-                except TelegramError: self.best_effort(self.admin,"LOOK posti tasdiqlanmadi; kanalni tekshiring.")
-                return
-            row=self.db.execute("SELECT * FROM products WHERE id=? AND active=1 AND paused=0 AND post='queued' AND post_at<=?",(ids[0 if hour==12 else 1],now)).fetchone()
-        else:
+                if all(self.product(i) and self.product(i)["post"]=="sent" for i in ids):
+                    with self.db:
+                        if self.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",(slot,"look")).rowcount!=1:return
+                    try: daily_look.post(self,ids,int(cid))
+                    except TelegramError: self.best_effort(self.admin,"LOOK posti tasdiqlanmadi; kanalni tekshiring.")
+                    return
+            else: row=self.db.execute("SELECT * FROM products WHERE id=? AND active=1 AND paused=0 AND post='queued' AND post_at<=?",(ids[0 if hour==12 else 1],now)).fetchone()
+        if not row:
             row = self.db.execute("SELECT * FROM products WHERE active=1 AND paused=0 AND post='queued' AND post_at<=? "
                                   "ORDER BY id LIMIT 1", (now,)).fetchone()
         if not row:

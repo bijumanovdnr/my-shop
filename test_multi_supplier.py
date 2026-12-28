@@ -119,6 +119,34 @@ class TestMultiSupplier(unittest.TestCase):
             db.execute.side_effect=[Mock(**{'fetchone.return_value':None}),Mock(),Mock(**{'fetchone.return_value':{'value':'[]'}}),Mock(**{'fetchone.return_value':{'value':json.dumps({'P1':999,'P2':999})}}),Mock(),Mock()]
             with patch('storage.Postgres',return_value=db):
                 self.assertEqual(cj.reserve_cj_call('fake',now=1000,owner_link=pid),allowed)
+    def test_manual_wizard_restored_after_restart(self):
+        import admin_ui
+        admin_ui.wizard_start(self.shop,123,calculated=True,provider='Panda Market')
+        admin_ui.wizard_input(self.shop,123,'Kurtka',{})
+        admin_ui.persist_wizard(self.shop)
+        restarted=Shop(self.db,FakeTelegram(),1,'@test_channel','DonWearTestBot')
+        self.assertEqual(restarted.add_wizard['name'],'Kurtka')
+        self.assertEqual(restarted.panel_step,('wizard',123))
+
+    def test_web_images_cover_all_colors(self):
+        data={'provider':'Erkin','title':'Shim','category':'pastki','sizes':'M,L','colors':'Qora,Bej','link':'https://example.com/a','cost':'100000 0 500 9.49 12500','nonce':'0123456789abcdef','images':['a']}
+        with patch('web_admin.upload') as upload:
+            with self.assertRaisesRegex(ValueError,'Har bir rang'):
+                web_admin.create(self.db,data,None,1)
+            upload.assert_not_called()
+
+    def test_invalid_look_does_not_block_other_product(self):
+        import test_main
+        now=test_main.POST_NOON
+        for name,cat in [('Ustki','ustki'),('Shim','pastki'),('Boshqa','oyoq')]:
+            self.db.execute("INSERT INTO products(title,price,sizes,colors,category,post) VALUES(?,?,?,?,?,'queued')",(name,150000,'["M"]','["Qora"]',cat))
+        self.shop.set_setting('autopost','on')
+        self.shop.set_setting('channel_id','-1004444')
+        self.shop.set_setting(daily_look.key(now),'[1,2]')
+        self.db.execute("UPDATE products SET paused=1 WHERE id=1")
+        self.shop.publish_one(now)
+        self.assertEqual(self.shop.product(2)['post'],'sent')
+
     def test_web_admin_unauthenticated(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'test.db';db=sqlite3.connect(path);Shop(db,FakeTelegram(),1,'@test_channel','DonWearTestBot');db.close()

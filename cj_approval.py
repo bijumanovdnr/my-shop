@@ -13,6 +13,8 @@ COLORS={'black':'Qora','white':'Oq','beige':'Bej','brown':'Jigarrang','coffee':'
 COLORS.update(**{'dark brown':'To‘q jigarrang','light brown':'Och jigarrang','light beige':'Och bej','dark coffee':'To‘q qahvarang','coffee color':'Qahvarang','brown color':'Jigarrang','gray color':'Kulrang','grey color':'Kulrang','beige color':'Bej'})
 COLORS.update(silver='Kumush',gold='Oltin',**{'rose gold':'Pushti oltin'})
 TTL=1800
+WAIT_TTL=7*86400
+PRICING_BATCH=6
 
 def category(name):
     n=name.casefold()
@@ -56,12 +58,13 @@ def manual_draft(shop,pid):
     raw=shop.setting("cj:manual:draft:"+pid) or shop.setting("cj:manual","{}")
     return json.loads(raw)
 
-def select_client(shop,pid=None):
+def select_client(shop,pid=None,owner_review=False):
     client=getattr(shop,'_cj',None)
     if client is None: client=shop._cj=cj.Client()
     if isinstance(client,cj.Client):
         client.background=False
         client.owner_link=pid
+        client.owner_review=owner_review
     return client
 
 def candidate(shop,pid,manual=False,owner=False):
@@ -162,6 +165,8 @@ def list_reviews(shop,page=0):
     if page+1<pages: nav.append(shop.button('Keyingi ›',f'cjlist:{page+1}'))
     if nav: buttons.append(tuple(nav))
     buttons.append((shop.button('🔎 Yangi qidiruv','manage:44'),))
+    if shop.db.execute("SELECT 1 FROM settings WHERE key LIKE 'cj:pricing:%' LIMIT 1").fetchone():
+        buttons.append((shop.button('⏳ Narxlash navbati','cjqueue:0'),))
     buttons.append((shop.button('📋 Birgalikda tasdiqlash','manage:17'),))
     buttons.append((shop.button('‹ AI va import','manage:26'),))
     filtered=len(rows)-len(ready)
@@ -184,8 +189,8 @@ def whole_variants(shop,d):
     pairs=[options(v,d['title'])[1:] for v in vs]
     sizes=list(dict.fromkeys(s for s,c in pairs))
     colors=list(dict.fromkeys(c for s,c in pairs))
-    if len(vs)>cj.MAX_CJ_CALLS-5 or len(colors)>10 or len(sizes)>10:
-        raise cj.CJError("Bu mahsulot bitta e’lon uchun amaldagi bepul so‘rov yoki 10 rang/10 razmer chegarasidan katta. Bo‘lib e’lon qilinmaydi.")
+    if len(vs)>100 or len(colors)>10 or len(sizes)>10:
+        raise cj.CJError("Bu mahsulot bitta e’lon uchun 10 rang/10 razmer chegarasidan katta. Bo‘lib e’lon qilinmaydi.")
     if len(set(pairs))!=len(vs):
         raise cj.CJError("CJ bir xil rang/razmer uchun bir nechta turli variant qaytardi. Aniq variantlarni tekshiring.")
     return vs,sizes,colors
@@ -194,24 +199,33 @@ def missing_calls(shop,vs):
     config=tariff(shop)
     return sum(freight.cached(shop,v,config) is None for v in vs)
 
-def wait_whole(shop,d,vs,sizes,colors,manual=True,owner=False):
+def wait_whole(shop,d,vs,sizes,colors,manual=True,owner=False,notice=""):
     count=len(vs)
-    remaining=remaining_calls(shop,manual)
     now=int(time.time())
-    used=sorted(t for t in json.loads(shop.setting("cj:all:calls","[]")) if t>now-86400)
-    required=max(0,len(used)+missing_calls(shop,vs)+5-(cj.MAX_CJ_CALLS if manual else cj.MAX_CJ_BACKGROUND))
-    eta=""
-    if 0<required<=len(used):
-        from datetime import datetime,timezone,timedelta
-        when=datetime.fromtimestamp(used[required-1]+86401,tz=timezone(timedelta(hours=5)))
-        eta="\nTaxminiy qayta urinish: "+when.strftime("%d.%m %H:%M")+" (Toshkent vaqti)."
-    ident=token(shop,{'kind':'wholewait','pid':d['pid'],'fingerprint':review(d)['fingerprint'],'manual':manual,'owner':owner},ttl=7*86400)
-    if manual: shop.set_setting('cj:manual:wait:'+d['pid'],ident)
-    caption=f"🔗 {review(d)['title']}\n📏 {', '.join(sizes)}\n🎨 {', '.join(colors)}\n{count} ta variant · bitta e’lon\nCJ bepul limitida {remaining} ta so‘rov qoldi. Barchasini narxlash uchun yetarli zaxira kerak. Qoralama saqlandi; variantlar bo‘linmaydi. Limit bo‘shagach qayta hisoblang."+eta
-    return shop.screen('sendPhoto',chat_id=shop.admin,photo=vs[0]['photo'],caption=caption[:1000],reply_markup=shop.keys((shop.button('🔄 Hammasini narxlash',f'cjretry:{ident}'),),(shop.button('‹ Boshqaruv' if manual else '‹ Tavsiyalar','manage:0' if manual else 'manage:14'),)))
+    remaining=remaining_calls(shop)
+    config=tariff(shop)
+    next_at=cj.release_at(cj.call_history(shop,now),cj.MAX_CJ_CALLS,now,2 if manual else 6)
+    eta=("Keyingi so‘rov joyi: "+cj.local_when(next_at)+" (Toshkent).\n") if next_at>now else ""
+    ready=sum(freight.cached(shop,v,config,max_age=freight.STAGED_TTL) is not None for v in vs)
+    ident=token(shop,{'kind':'wholewait','pid':d['pid'],'fingerprint':review(d)['fingerprint'],'snapshot':manual_fingerprint(d),'manual':manual,'owner':owner},ttl=WAIT_TTL)
+    if manual:
+        shop.set_setting('cj:manual:wait:'+d['pid'],ident)
+        d={**d,'expires':now+WAIT_TTL}
+        shop.set_setting('cj:manual:draft:'+d['pid'],json.dumps(d,ensure_ascii=False))
+    shop.set_setting('cj:pricing:'+d['pid'],json.dumps({'token':ident,'draft':d,'manual':manual,'owner':owner,'created':now,'expires':now+WAIT_TTL,'notified':False},ensure_ascii=False))
+    caption=(f"🔗 {review(d)['title']}\n📏 {', '.join(sizes)}\n🎨 {', '.join(colors)}\n"
+             f"{count} ta variant · bitta e’lon\nCJ jami limitida {remaining} ta so‘rov qoldi.\n"+(notice+"\n" if notice else "")+
+             f"Narxlash navbatga qo‘yildi: {ready}/{count}. Server faol bo‘lganda limit ichida avtomatik davom etadi.\n"+eta+
+             "Kutmasdan taxminiy narx bilan ham qo‘shishingiz mumkin. Haqiqiy xarajat to‘lovdan oldin tekshiriladi.")
+    return shop.screen('sendPhoto',chat_id=shop.admin,photo=vs[0]['photo'],caption=caption[:1000],reply_markup=wait_keys(shop,ident,manual))
 
-def retry_whole(shop,ident,client):
-    item=get_token(shop,ident,'wholewait')
+def wait_keys(shop,ident,manual=False):
+    return shop.keys((shop.button('🔄 Narxlash holati',f'cjretry:{ident}'),),
+                     (shop.button('⚡ Taxminiy narx bilan',f'cjestimate:{ident}'),),
+                     (shop.button('❌ Navbatni bekor qilish',f'cjwaitcancel:{ident}'),),
+                     (shop.button('‹ Boshqaruv' if manual else '‹ Tavsiyalar','manage:0' if manual else 'manage:14'),))
+
+def waiting_draft(shop,item,ident):
     manual=item.get('manual',True); owner=item.get('owner',False)
     if manual:
         d=manual_draft(shop,item['pid'])
@@ -221,13 +235,96 @@ def retry_whole(shop,ident,client):
         d=candidate(shop,item['pid'],owner=owner)
         if review(d)['fingerprint']!=item['fingerprint']:
             raise cj.CJError("Qoralama yangilangan. /cjreview")
+    if manual and d.get("expires",0)<time.time():
+        d={**d,"expires":int(time.time())+WAIT_TTL}
+        shop.set_setting("cj:manual:draft:"+d["pid"],json.dumps(d,ensure_ascii=False))
+    if item.get('snapshot') and item['snapshot']!=manual_fingerprint(d):
+        raise cj.CJError('CJ ma’lumoti o‘zgargan. Mahsulotni qayta oching.')
+    return d
+
+def retry_whole(shop,ident,client,estimate=False):
+    item=get_token(shop,ident,'wholewait')
+    manual=item.get('manual',True); owner=item.get('owner',False)
+    d=waiting_draft(shop,item,ident)
     vs,sizes,colors=whole_variants(shop,d)
-    # No supplier requests on repeated clicks while the limit is low.
-    if remaining_calls(shop,manual)<missing_calls(shop,vs)+5:
-        return shop.send(shop.admin,"CJ limiti hali yetarli emas. Qoralama saqlangan, limit bo‘shagach shu tugmani qayta bosing.",reply_markup=shop.keys((shop.button("🔄 Hammasini narxlash",f"cjretry:{ident}"),),(shop.button("‹ Tavsiyalar","manage:14"),)))
-    if manual: return start_manual(shop,d['pid'],refresh=True)
-    t=whole_token(shop,d,manual=False,owner=owner)
-    return quote(shop,t,client)
+    cfg=tariff(shop)
+    historical=sum(freight.cached(shop,v,cfg,max_age=freight.STAGED_TTL) is not None for v in vs)
+    fresh_count=sum(freight.cached(shop,v,cfg) is not None for v in vs)
+    if estimate or (historical==len(vs) and (fresh_count<len(vs) or remaining_calls(shop)<5)):
+        t=whole_token(shop,d,manual=manual,owner=owner)
+        return quote(shop,t,client,estimated=True)
+    if remaining_calls(shop)<len(vs)-fresh_count+5 or (len(vs)-fresh_count>20 and isinstance(client,cj.Client)):
+        # Migrate an existing wait button from the old release without spending a request.
+        job=json.loads(shop.setting('cj:pricing:'+d['pid'],'{}'))
+        if not job or job.get('expires',0)<time.time():
+            return wait_whole(shop,d,vs,sizes,colors,manual,owner)
+        return shop.send(shop.admin,f"CJ narxlash navbatda: {historical}/{len(vs)}. Hozircha limit hali yetarli emas. Qoralama saqlangan.",reply_markup=wait_keys(shop,ident,manual))
+    if manual:
+        # Fetch a fresh detail only once; on a quota failure the existing job remains.
+        return start_manual(shop,d['pid'],refresh=True)
+    return quote(shop,whole_token(shop,d,owner=owner),client)
+
+def process_pricing_queue(store,client,api=None,admin=None,now=None):
+    """Owner-requested jobs only. Each pass uses <=6 exact freight reads, plus auth;
+    the persisted global 64-call ledger is still authoritative. No automatic publication.
+    Cached old freight is used solely as an explicitly provisional catalogue estimate."""
+    now=int(time.time()) if now is None else now
+    if store.setting("cj:enabled","on")!="on": return
+    jobs=store.db.execute("SELECT key,value FROM settings WHERE key LIKE 'cj:pricing:%' ORDER BY key").fetchall()
+    left=PRICING_BATCH
+    for row in jobs:
+        try:
+            job=json.loads(row['value']); d=job['draft']; pid=d['pid']
+            if job.get('expires',0)<=now or store.setting(reject_key(pid)) or not eligible(store,d):
+                store.db.execute("DELETE FROM settings WHERE key=?",(row['key'],))
+                continue
+            # Do not waste calls if the selected supplier snapshot changed.
+            current=manual_draft(store,pid) if job['manual'] else json.loads(store.setting('cj:draft:'+pid,'{}'))
+            fingerprint=manual_fingerprint
+            if not current or fingerprint(current)!=fingerprint(d):
+                store.db.execute("DELETE FROM settings WHERE key=?",(row['key'],))
+                continue
+            vs,_,_=whole_variants(store,d)
+            if job.get('notified') or job.get('retry_at',0)>now: continue
+            cfg=tariff(store)
+            missing=[v for v in vs if freight.cached(store,v,cfg,now,max_age=freight.STAGED_TTL) is None]
+            if missing and left:
+                if isinstance(client,cj.Client):
+                    client.owner_link=pid if job['manual'] else None
+                    client.owner_review=not job['manual']
+                for v in missing[:left]:
+                    if remaining_calls(store)<(2 if job['manual'] else 6) or json.loads(store.setting(row['key'],'{}')).get('token')!=job['token']: break
+                    left-=1
+                    freight.get(store,client,v,cfg,now)
+            if all(freight.cached(store,v,cfg,now,max_age=freight.STAGED_TTL) is not None for v in vs) and api and admin and json.loads(store.setting(row['key'],'{}')).get('token')==job['token']:
+                api.call('sendMessage',chat_id=admin,text=f"✅ {review(d)['title']} · {len(vs)} variant narxlandi. Narxni ko‘rib tasdiqlang.",reply_markup={'inline_keyboard':[[{'text':'Narxni ko‘rish','callback_data':'cjretry:'+job['token']}]]})
+                job['notified']=True
+                store.db.execute('UPDATE settings SET value=? WHERE key=? AND value=?',(json.dumps(job,ensure_ascii=False),row['key'],row['value']))
+        except cj.CJQuotaError:
+            break
+        except Exception as exc:
+            # Network failures are retried on the next scheduled check, not in a busy loop.
+            cj.LOG.warning("CJ pricing queue: %s",type(exc).__name__)
+            try:
+                job['retry_at']=now+3600
+                store.db.execute('UPDATE settings SET value=? WHERE key=? AND value=?',(json.dumps(job,ensure_ascii=False),row['key'],row['value']))
+            except Exception: pass
+            break
+
+def pricing_list(shop):
+    rows=[]
+    for row in shop.db.execute("SELECT value FROM settings WHERE key LIKE 'cj:pricing:%' ORDER BY key").fetchall():
+        job=json.loads(row['value'])
+        if job.get('expires',0)<time.time(): continue
+        d=job['draft']
+        if shop.setting(reject_key(d['pid'])): continue
+        try:
+            vs,_,_=whole_variants(shop,d); cfg=tariff(shop)
+            ready=sum(freight.cached(shop,v,cfg,max_age=freight.STAGED_TTL) is not None for v in vs)
+        except cj.CJError: continue
+        rows.append((shop.button(f"{ready}/{len(vs)} · {review(d)['title']}"[:60],f"cjretry:{job['token']}"),))
+        if len(rows)>=20: break
+    return shop.send(shop.admin,("CJ narxlash navbati · mahsulotni tanlang." if rows else "CJ narxlash navbati bo‘sh.")+"\n"+cj.limit_status(shop,int(time.time())),reply_markup=shop.keys(*rows,(shop.button('‹ Tavsiyalar','manage:14'),)))
 
 def whole_token(shop,d,manual=False,owner=False):
     vs,_,_=whole_variants(shop,d)
@@ -271,11 +368,11 @@ def start_manual(shop,pid,refresh=False):
         client=select_client(shop,pid)
         shop.send(shop.admin,"🔗 CJ havolasi qabul qilindi. Rasm, rang, o‘lcham va narxlar tekshirilmoqda. AI ishlatilmaydi.",screen=True)
         data=client.detail(pid)
-        data.update(season=cj_ai.season(shop),audience='women' if re.search(r"\b(women|womens|women's|female|ladies)\b",data['title'].casefold()) else 'men',expires=int(time.time())+TTL)
+        data.update(season=cj_ai.season(shop),audience='women' if re.search(r"\b(women|womens|women's|female|ladies)\b",data['title'].casefold()) else 'men',expires=int(time.time())+WAIT_TTL)
         data['manual_review']={'title':manual_title(data['title']),'description':'CJ katalogidan tanlangan libos. Mavjudligi buyurtmadan oldin tekshiriladi.','fingerprint':manual_fingerprint(data)}
         shop.set_setting("cj:manual:draft:"+pid,json.dumps(data,ensure_ascii=False))
         vs,sizes,colors=whole_variants(shop,data)
-        if remaining_calls(shop)<missing_calls(shop,vs)+3:
+        if remaining_calls(shop)<missing_calls(shop,vs)+3 or (missing_calls(shop,vs)>20 and isinstance(client,cj.Client)):
             return wait_whole(shop,data,vs,sizes,colors)
         ident=token(shop,{'kind':'variant','pid':pid,'vid':vs[0]['vid'],'ids':[v['vid'] for v in vs],'fingerprint':review(data)['fingerprint'],'manual':True})
         return quote(shop,ident,client,fresh=data)
@@ -339,16 +436,19 @@ def view(shop,ident,page=0,prepared=None):
 def tariff(shop):
     return freight.tariff(shop)
 
-def quote(shop,ident,client,fresh=None):
+def quote(shop,ident,client,fresh=None,estimated=False):
     item=get_token(shop,ident,'variant'); manual=item.get('manual',False); owner=item.get('owner',False); d=candidate(shop,item['pid'],manual,owner); r=review(d)
     if r['fingerprint']!=item['fingerprint']: raise cj.CJError('Tavsiya yangilandi. /cjreview orqali qayta oching.')
     config=tariff(shop)
     vs,sz,cl=whole_variants(shop,d)
     if set(item.get('ids',[item['vid']]))!={v['vid'] for v in vs}:
         raise cj.CJError("Eski qisman narxlash tugmasi. /cjreview orqali barcha variantlarni oching.")
-    if remaining_calls(shop,manual)<missing_calls(shop,vs)+(3 if fresh is not None else 5):
+    if not estimated and (remaining_calls(shop)<missing_calls(shop,vs)+(3 if fresh is not None else 5) or (missing_calls(shop,vs)>20 and isinstance(client,cj.Client))):
         return wait_whole(shop,d,vs,sz,cl,manual=manual,owner=owner)
-    fresh=fresh if fresh is not None else client.detail(d['pid'])
+    try:
+        fresh=d.copy() if estimated else fresh if fresh is not None else client.detail(d['pid'])
+    except cj.CJQuotaError as exc:
+        return wait_whole(shop,d,vs,sz,cl,manual,owner,str(exc))
     fresh['season']=d['season']; fresh['audience']=d.get('audience','men')
     if (manual_fingerprint(fresh) if manual else cj_ai.fingerprint(fresh))!=r['fingerprint']:
         if manual: raise cj.CJError('CJ ma’lumotlari o‘zgardi. Havolani qayta yuboring; e’lon qilinmadi.')
@@ -370,8 +470,20 @@ def quote(shop,ident,client,fresh=None):
     fx=cj.usd_rate()
     # Price each exact variant independently and use the highest safe price.
     # A missing or failed quote blocks this entire group.
-    for choice in choices:
-        choice['freight']=freight.get(shop,client,choice['variant'],config)
+    if estimated:
+        # No fake shipping quote: use already observed costs where available and
+        # explicitly marked fallback for the others. Final customer payment requires
+        # the owner to check the real SKU and landed cost independently.
+        observed=[freight.cached(shop,x['variant'],config,max_age=freight.STAGED_TTL) for x in choices]
+        allowance=max([cj.number('5'),cj.number(safety.budget_config(shop)['domestic'])]+[cj.number(x['usd']) for x in observed if x])
+        for choice,hit in zip(choices,observed):
+            choice['freight']={**hit,'historical':True} if hit else {'usd':str(allowance),'method':'Taxmin (tasdiqlanmagan)','days':'','estimated':True}
+    else:
+        try:
+            for choice in choices:
+                choice['freight']=freight.get(shop,client,choice['variant'],config)
+        except cj.CJError as exc:
+            return wait_whole(shop,d,vs,sz,cl,manual,owner,str(exc))
     def calculate(choice):
         return safety.safe_quote(choice['variant'],freight.config_for(config,choice['freight']),fx)
     highest=max(choices,key=lambda x:calculate(x)['sale'])
@@ -387,7 +499,7 @@ def quote(shop,ident,client,fresh=None):
         if result.get('message_id'): temporary.append(result['message_id'])
         return result
     try:
-        result=upload('sendPhoto',chat_id=shop.admin,photo=v['photo'],caption=f"🧾 E’lon oldidan tekshirish\n{title}\n{details}\nEng yuqori hisob bo‘yicha yagona narx\nOddiy tannarx: {shop.money(calc['normal'])}\n12% yagona zaxira bilan: {shop.money(calc['high'])}\nQadoq vazni: {calc['billable']} g · kargo ${calc['cargo']}/kg\nXitoy ichki: ${highest['freight']['usd']} · {highest['freight']['method']} (CJ hisoboti)\nUstama: {config['margin']}%\nSotuv narxi: {shop.money(price)}\nTaxminiy zaxirali foyda: {shop.money(calc['profit'])}\nAniq xarajat xariddan oldin tasdiqlanadi.\nMijozga mavjudligi va muddat tasdiqlanishi aytiladi."[:1000])
+        result=upload('sendPhoto',chat_id=shop.admin,photo=v['photo'],caption=f"🧾 {'Taxminiy hisob' if estimated else 'E’lon oldidan tekshirish'}\n{title}\n{details}\nEng yuqori hisob bo‘yicha yagona narx\nOddiy tannarx: {shop.money(calc['normal'])}\n12% yagona zaxira bilan: {shop.money(calc['high'])}\nQadoq vazni: {calc['billable']} g · kargo ${calc['cargo']}/kg\nXitoy ichki: ${highest['freight']['usd']} · {highest['freight']['method']} ({'taxminiy; aniq emas' if estimated else 'CJ hisoboti'})\nUstama: {config['margin']}%\nSotuv narxi: {shop.money(price)}\nTaxminiy zaxirali foyda: {shop.money(calc['profit'])}\nAniq xarajat xariddan oldin tasdiqlanadi.\nMijozga mavjudligi va muddat tasdiqlanishi aytiladi."[:1000])
         photos=result.get('photo') or []
         if not photos or not photos[-1].get('file_id'): raise cj.CJError('Rasm saqlanmadi. E’lon berilmadi.')
         files={v['photo']:photos[-1]['file_id']}
@@ -409,19 +521,21 @@ def quote(shop,ident,client,fresh=None):
                 files[url]=response['photo'][-1]['file_id']
     finally:
         for message_id in temporary: shop.remove_admin_message(message_id)
-    t=token(shop,{'kind':'quote','manual':manual,'owner':owner,'choices':choices,'mapping':mapping,'gallery':list(files.values())[1:],'pid':d['pid'],'vid':v['vid'],'variant':v,'fingerprint':item['fingerprint'],'season':d['season'],'audience':d.get('audience','men'),'title':title,'description':r['description'],'category':cat,'size':size,'color':color,'fx':fx,'tariff':config,'price':price,'safety':calc,'photo':photos[-1]['file_id']})
+    t=token(shop,{'kind':'quote','manual':manual,'owner':owner,'estimated':estimated,'snapshot':manual_fingerprint(fresh),'choices':choices,'mapping':mapping,'gallery':list(files.values())[1:],'pid':d['pid'],'vid':v['vid'],'variant':v,'fingerprint':item['fingerprint'],'season':d['season'],'audience':d.get('audience','men'),'title':title,'description':r['description'],'category':cat,'size':size,'color':color,'fx':fx,'tariff':config,'price':price,'safety':calc,'photo':photos[-1]['file_id']})
     if manual:
         nav=((shop.button('‹ Boshqaruv','manage:0'),),)
     else:
         nav=((shop.button('＋ Guruhga saqlash',f'cjsave:{t}'),),(shop.button('‹ Tavsiyalar','manage:14'),))
     skipped=len(fresh.get("variants",[]))-len(choices)
-    caption=(f"🧾 {title}\n💰 Barcha variantlar uchun: {shop.money(price)}\n"
-             f"Tannarx (zaxira bilan): {shop.money(calc['high'])} · Foyda: {shop.money(calc['profit'])}\n"
+    caption=(f"🧾 {title}\n"+("⚠️ Taxminiy narx; Xitoy kargosi/mavjudligi tasdiqlanmagan. To‘lovdan oldin haqiqiy xarajat majburiy tekshiriladi.\n" if estimated else "")+f"💰 Barcha variantlar uchun: {shop.money(price)}\n"
+             f"Tannarx (zaxira bilan): {shop.money(calc['high'])} · Foyda: {shop.money(calc['profit'])}\n"+(f"Xitoy ichki yetkazish uchun taxmin: ${allowance} (noma’lum SKUlar); aniq narx kafolatlanmaydi.\n" if estimated else "")+
              f"{len(choices)} variant · bitta e’lon\n"+(f"{skipped} ta noaniq yoki oldin e’lon qilingan variant kiritilmadi.\n" if skipped else "")+
              "Tasdiqlash e’lon navbatiga qo‘yadi; CJ xaridi qilinmaydi.\n\n"+
              variant_summary([x['variant'] for x in choices],fresh['title']))
+    with shop.db:
+        shop.db.execute("DELETE FROM settings WHERE key=?",('cj:pricing:'+d['pid'],))
     return shop.screen('sendPhoto',chat_id=shop.admin,photo=photos[-1]['file_id'],caption=caption[:1000],
-                       reply_markup=shop.keys((shop.button('✅ Tasdiqlash',f'cjapprove:{t}'),shop.button('❌ Bekor qilish',f'cjcancel:{t}')),*nav))
+                       reply_markup=shop.keys((shop.button('✅ Taxminiy hisobni tasdiqlash' if estimated else '✅ Tasdiqlash',f'cjapprove:{t}'),shop.button('❌ Bekor qilish',f'cjcancel:{t}')),*nav))
 
 
 def approve(shop,ident,source,client):
@@ -433,8 +547,10 @@ def approve(shop,ident,source,client):
         raise cj.CJError('Tarif yoki tavsiya o‘zgardi, yangi narxni tekshiring. /cjreview')
     if {x['variant']['vid'] for x in q.get('choices',[])}!={v['vid'] for v in whole_variants(shop,d)[0]}:
         raise cj.CJError("Eski qisman e’lon. Barcha variantlarni olish uchun havolani qayta yuboring.")
-    if not shop.sync or shop.setting('autopost')!='on' or not re.fullmatch(r'-[0-9]{1,20}',shop.setting('channel_id')): raise cj.CJError('Kanalga avtomatik post yoqilmagan. /autopost on orqali tekshiring.')
-    fresh=client.detail(q['pid']); fresh['season']=q['season']; fresh['audience']=q.get('audience','men')
+    post='queued' if shop.sync and shop.setting('autopost')=='on' and re.fullmatch(r'-[0-9]{1,20}',shop.setting('channel_id')) else 'off'
+    estimated=q.get('estimated',False)
+    if estimated and q.get('snapshot')!=manual_fingerprint(d): raise cj.CJError('Mahsulot ma’lumotlari o‘zgargan. Qayta narxlang.')
+    fresh=d.copy() if estimated else client.detail(q['pid']); fresh['season']=q['season']; fresh['audience']=q.get('audience','men')
     variant=next((v for v in fresh['variants'] if v['vid']==q['vid']),None)
     # A changed supplier option, cost, image or weight invalidates the approved quote.
     fx=cj.usd_rate()
@@ -446,7 +562,7 @@ def approve(shop,ident,source,client):
     if {x['variant']['vid'] for x in choices}!={v['vid'] for v in whole_variants(shop,fresh)[0]}: raise cj.CJError('CJ variantlari o‘zgardi. /cjreview')
     calculations=[]
     for x in choices:
-        shipping=freight.get(shop,client,x['variant'],q['tariff'])
+        shipping=x.get('freight') if estimated else freight.get(shop,client,x['variant'],q['tariff'])
         if shipping!=x.get('freight'):
             raise cj.CJError('CJ ichki yetkazish narxi yoki usuli o‘zgargan. Qayta hisoblang. /cjreview')
         calculations.append(safety.safe_quote(x['variant'],freight.config_for(q['tariff'],shipping),fx))
@@ -458,7 +574,7 @@ def approve(shop,ident,source,client):
     keys=['cj:published:'+x['variant']['vid'] for x in choices]
     with shop.db:
         if any(shop.setting(k) for k in keys): return shop.send(shop.admin,'Bu variant avval e’lon qilingan.')
-        vals=(q['title'],q['price'],json.dumps(sizes),json.dumps(colors),q['photo'],q['category'],'queued')
+        vals=(q['title'],q['price'],json.dumps(sizes),json.dumps(colors),q['photo'],q['category'],post)
         if shop.relay:
             cur=shop.db.execute('INSERT INTO products(id,title,price,sizes,colors,photo,category,post,source) VALUES(?,?,?,?,?,?,?,?,?) RETURNING id',(source,*vals,source))
         else:
@@ -467,10 +583,10 @@ def approve(shop,ident,source,client):
         for k in keys: shop.db.execute('INSERT INTO settings VALUES(?,?)',(k,str(pid)))
         for prefix,data in [('gallery:',q.get('gallery')),('colorphotos:',q.get('mapping')),('variantpairs:',[[x['size'],x['color']] for x in choices])]:
             if data: shop.db.execute('INSERT INTO settings VALUES(?,?)',(prefix+str(pid),json.dumps(data)))
-        shop.db.execute('INSERT INTO settings VALUES(?,?)',('description:'+str(pid),q['description']))
-        shop.db.execute('INSERT INTO settings VALUES(?,?)',('cj:product:'+str(pid),json.dumps({'pid':q['pid'],'vid':q['vid'],'manual_link':manual,'supplier':variant,'choices':choices,'name':fresh['title'],'sku':fresh.get('sku',''),'exchange':q['fx'],**q['tariff'],'domestic':str(max(cj.number(x['freight']['usd']) for x in choices)),'shipping':{x['variant']['vid']:x['freight'] for x in choices}})))
-        shop.db.execute('DELETE FROM settings WHERE key=?',('cj:approval:'+str(ident),))
-    return shop.send(shop.admin,f'✅ Mahsulot #{pid} sayt va bot katalogiga qo‘shildi. Kanalga yuborish navbatida. /posts orqali tekshiring.',screen=True)
+        shop.db.execute('INSERT INTO settings VALUES(?,?)',('description:'+str(pid),q['description']+(' · Narx taxminiy. Mavjudligi va yakuniy xarajat buyurtmadan oldin tasdiqlanadi.' if estimated else '')))
+        shop.db.execute('INSERT INTO settings VALUES(?,?)',('cj:product:'+str(pid),json.dumps({'pid':q['pid'],'vid':q['vid'],'manual_link':manual,'estimated':estimated,'supplier':variant,'choices':choices,'name':fresh['title'],'sku':fresh.get('sku',''),'exchange':q['fx'],**q['tariff'],'domestic':str(max(cj.number(x['freight']['usd']) for x in choices)),'shipping':{x['variant']['vid']:x['freight'] for x in choices}})))
+        shop.db.execute('DELETE FROM settings WHERE key IN (?,?)',('cj:approval:'+str(ident),'cj:pricing:'+q['pid']))
+    return shop.send(shop.admin,f'✅ Mahsulot #{pid} sayt va bot katalogiga qo‘shildi. '+('Kanalga yuborish navbatida. /posts orqali tekshiring.' if post=='queued' else 'Avtopost o‘chiq: faqat katalogga saqlandi.'),screen=True)
 
 def grouped(shop):
     items=[]
@@ -490,10 +606,10 @@ def group_view(shop):
     return shop.send(shop.admin,'📋 Guruh · '+str(len(items))+' ta variant\n'+summary+'\n\nHar biri qayta tekshiriladi. O‘zgargan variant e’lon qilinmaydi. E’lonlar alohida yuboriladi.',reply_markup=shop.keys((shop.button('✅ Barchasini tasdiqlash',f'cjgroup:{t}'),),(shop.button('Tozalash',f'cjclear:{t}'),shop.button('‹ Tavsiyalar','manage:14'))))
 
 def callback(shop,action,ident,extras,source):
-    client=select_client(shop)
+    client=select_client(shop,owner_review=action in ('cjretry','cjestimate','cjvariant','cjapprove','cjgroup'))
     try:
-        if action in ('cjretry','cjvariant','cjapprove'):
-            kind={'cjretry':'wholewait','cjvariant':'variant','cjapprove':'quote'}[action]
+        if action in ('cjretry','cjestimate','cjvariant','cjapprove'):
+            kind={'cjretry':'wholewait','cjestimate':'wholewait','cjvariant':'variant','cjapprove':'quote'}[action]
             item=get_token(shop,ident,kind)
             if item.get('manual'): client=select_client(shop,item['pid'])
         if action=='cjview': return view(shop,ident,int(extras[0]) if extras else 0)
@@ -501,7 +617,15 @@ def callback(shop,action,ident,extras,source):
         if action in ('cjlook','cjlookok'):
             import cj_bundle
             return cj_bundle.quote(shop,ident,client) if action=='cjlook' else cj_bundle.approve(shop,ident,source,client)
-        if action=='cjretry': return retry_whole(shop,ident,client)
+        if action=='cjqueue': return pricing_list(shop)
+        if action=='cjwaitcancel':
+            item=get_token(shop,ident,'wholewait')
+            job=json.loads(shop.setting('cj:pricing:'+item['pid'],'{}'))
+            if job.get('token')==str(ident):
+                with shop.db: shop.db.execute('DELETE FROM settings WHERE key=?',('cj:pricing:'+item['pid'],))
+            shop.set_setting('cj:approval:'+str(ident),'{}')
+            return shop.send(shop.admin,'Narxlash navbati bekor qilindi. Mahsulot e’lon qilinmadi.',reply_markup=shop.keys((shop.button('‹ Tavsiyalar','manage:14'),)))
+        if action in ('cjretry','cjestimate'): return retry_whole(shop,ident,client,estimate=action=='cjestimate')
         if action=='cjvariant': return quote(shop,ident,client)
         if action=='cjapprove': return approve(shop,ident,source,client)
         if action=='cjsave':

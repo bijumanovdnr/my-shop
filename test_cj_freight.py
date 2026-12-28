@@ -84,7 +84,8 @@ class FreightTests(unittest.TestCase):
             self.app._cj.domestic_freight.side_effect=error
             with patch('cj_import.usd_rate',return_value='12500'):
                 self.click(1,v)
-            self.assertIn(str(error),self.api.actions[-1][1]['text'])
+            self.assertIn(str(error),self.api.actions[-1][1].get('caption',self.api.actions[-1][1].get('text','')))
+            self.assertTrue(self.button().startswith('cjretry:'))
             self.assertEqual(self.count(),0)
 
     def test_expired_cached_shipping_change_blocks_approval(self):

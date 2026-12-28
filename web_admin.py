@@ -91,6 +91,7 @@ def create(db,data,api,admin):
     if s.setting(key): return {'id':int(s.setting(key))}
     images=data.get('images',[])
     if not isinstance(images,list) or not 1<=len(images)<=10: raise ValueError('1–10 ta toza rasm yuklang.')
+    if len(images)<len(colors): raise ValueError('Har bir rang uchun bittadan mos rasm yuklang.')
     photos=[upload(api,admin,img) for img in images]
     with db:
         lock=db.execute('INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING',(key,'pending'))

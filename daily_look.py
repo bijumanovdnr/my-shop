@@ -28,7 +28,7 @@ def prompt(shop,now):
     return shop.send(shop.admin,f"Kun obrazi\n{a['title']} — {shop.money(a['price'])}\n{b['title']} — {shop.money(b['price'])}\nJami: {shop.money(a['price']+b['price'])}\nRang/bichim mosligini ko‘rib tasdiqlang. 12:00, 17:00 va 20:00 (Toshkent).",reply_markup=shop.keys((shop.button('✅ LOOKni navbatga qo‘shish','manage:66'),),(shop.button('‹ Boshqaruv','manage:0'),)))
 def confirm(shop,now):
     ids=json.loads(shop.setting('look:proposal','[]'))
-    if len(ids)!=2 or not all(shop.product(i) for i in ids):return shop.send(shop.admin,'LOOK eskirgan.')
+    if len(ids)!=2 or not all(shop.product(i) and shop.product(i)['post']=='queued' for i in ids):return shop.send(shop.admin,'LOOK eskirgan.')
     local=datetime.fromtimestamp(now,TZ)
     day=now if local.hour<12 else now+86400
     k=key(day)
