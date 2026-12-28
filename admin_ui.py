@@ -72,8 +72,8 @@ def menu(shop, section=0):
     elif section == 28:
         enabled = shop.setting("autopost") == "on"
         desc += "\n\nAvtomatik post: " + ("yoqilgan" if enabled else "o‘chirilgan")
-        desc += "\n📅 Har kuni 12:00, 17:00, 20:00 (Toshkent) · 3 tagacha mahsulot. Qolgani navbatda; o‘tgan vaqtlar birdaniga to‘ldirilmaydi."
-        rows = [(key("✨ Kun obrazi (LOOK)",65),),(key("📋 E’lonlar holati", 3),),
+        desc += "\n📅 Har kuni 12:00, 17:00, 20:00 (Toshkent) · 3 tagacha post. Tasdiqlangan mos ustki/pastki kiyim bo‘lsa LOOK avtomatik, aks holda odatiy navbat. Qolgani navbatda; o‘tgan vaqtlar birdaniga to‘ldirilmaydi."
+        rows = [(key("✨ Kun obrazi (LOOK)",65),),(key("LOOK avtomatik: "+("ON" if shop.setting("look:auto","on")=="on" else "OFF"),67),),(key("📋 E’lonlar holati", 3),),
                 (key("Avtopostni o‘chirish" if enabled else "Avtopostni yoqish", 40 if enabled else 39),)]
     else:
         desc += "\n\n🛍 Mahsulotlar — narx, chegirma, rasm, yashirish.\n📦 Buyurtmalar — holat va xarajat.\n🤖 AI — tavsiyalar, mavsum, kargo.\n💰 Moliya — ustama va hisobot.\n📣 Kanal — e’lonlar.\n\nHech qanday CJ xaridi yoki avtomatik pul yechilishi bu panel orqali bajarilmaydi."
