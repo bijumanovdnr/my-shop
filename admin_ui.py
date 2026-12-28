@@ -55,7 +55,7 @@ def menu(shop, section=0):
                            (shop.button("‹ Mijoz menyusi", "menu:0"),)))
     title, desc = SECTIONS[section]
     if section == 24:
-        rows = [(key("＋ Manbadan qo‘shish", 59),), (key("＋ Tayyor sotuv narxi", 43),), (key("🛍 Mahsulotlarim", 30),)]
+        rows = [(key("＋ Manbadan qo‘shish", 59),), (key("＋ Tayyor sotuv narxi", 43),), (key("🛍 Mahsulotlarim", 30),), (shop.button("📣 Hozir kanalga chiqarish","apostlist:0"),)]
     elif section == 25:
         rows = [(key("📦 Buyurtmalarni tanlash", 31),)]
     elif section == 26:
@@ -90,8 +90,8 @@ def menu(shop, section=0):
     elif section == 28:
         enabled = shop.setting("autopost") == "on"
         desc += "\n\nAvtomatik post: " + ("yoqilgan" if enabled else "o‘chirilgan")
-        desc += "\n📅 Har kuni 12:00, 17:00, 20:00 (Toshkent) · 3 tagacha post. Tasdiqlangan mos ustki/pastki kiyim bo‘lsa LOOK avtomatik, aks holda odatiy navbat. Qolgani navbatda; o‘tgan vaqtlar birdaniga to‘ldirilmaydi."
-        rows = [(key("✨ Kun obrazi (LOOK)",65),),(key("LOOK avtomatik: "+("ON" if shop.setting("look:auto","on")=="on" else "OFF"),67),),(key("📋 E’lonlar holati", 3),),
+        desc += "\n📅 Har kuni 12:00, 17:00, 20:00 (Toshkent) · 3 tagacha avtomatik post. Qo‘lda istalgan vaqtda chiqarish mumkin. Tasdiqlangan mos ustki/pastki kiyim bo‘lsa LOOK avtomatik, aks holda odatiy navbat. Qolgani navbatda; o‘tgan vaqtlar birdaniga to‘ldirilmaydi."
+        rows = [(shop.button("📣 Hozir kanalga chiqarish","apostlist:0"),),(key("✨ Kun obrazi (LOOK)",65),),(key("LOOK avtomatik: "+("ON" if shop.setting("look:auto","on")=="on" else "OFF"),67),),(key("📋 E’lonlar holati", 3),),
                 (key("Avtopostni o‘chirish" if enabled else "Avtopostni yoqish", 40 if enabled else 39),)]
     else:
         desc += "\n\n🛍 Mahsulotlar — narx, chegirma, rasm, yashirish.\n📦 Buyurtmalar — holat va xarajat.\n🤖 AI — tavsiyalar, mavsum, kargo.\n💰 Moliya — ustama va hisobot.\n📣 Kanal — e’lonlar.\n\nHech qanday CJ xaridi yoki avtomatik pul yechilishi bu panel orqali bajarilmaydi."
@@ -114,6 +114,21 @@ def listing(shop, orders, page=0):
     if nav: buttons.append(tuple(nav))
     buttons.append((shop.button("‹ Orqaga", f"manage:{25 if orders else 24}"),))
     return shop.send(shop.admin, ("📦 Buyurtmani tanlang" if orders else "🛍 Mahsulotni tanlang") if rows else ("Hali buyurtma yo‘q." if orders else "Hali faol mahsulot yo‘q."), reply_markup=shop.keys(*buttons))
+
+
+def post_listing(shop, page=0):
+    if not 0 <= page <= 10000:
+        return
+    rows=shop.db.execute("SELECT id,title,price FROM products WHERE active=1 AND paused=0 "
+                         "AND post IN ('queued','off') AND post_id IS NULL ORDER BY id DESC LIMIT 9 OFFSET ?",
+                         (page*8,)).fetchall()
+    buttons=[(shop.button(f"{r['title'][:30]} · {shop.money(r['price'])}", f"aprod:{r['id']}"),) for r in rows[:8]]
+    nav=[]
+    if page: nav.append(shop.button("‹ Oldingi", f"apostlist:{page-1}"))
+    if len(rows)>8: nav.append(shop.button("Keyingi ›", f"apostlist:{page+1}"))
+    if nav: buttons.append(tuple(nav))
+    buttons.append((shop.button("‹ Kanal", "manage:28"),))
+    return shop.send(shop.admin, "📣 Kanalga chiqarilmagan mahsulotni tanlang." if rows else "Kanalga chiqarilmagan faol mahsulot yo‘q.",reply_markup=shop.keys(*buttons))
 
 
 def color_gallery(shop, row):
@@ -190,6 +205,12 @@ def repair_first_polo_colors(shop):
 
 
 def item(shop, action, ident, extras, source, STATUSES, NEXT):
+    if action=="apostlist":
+        if extras: return
+        return post_listing(shop,ident)
+    if action=="apostnow":
+        if extras: return
+        return shop.send(shop.admin,shop.publish_now(ident),reply_markup=shop.post_product_keys(ident),screen=True)
     if action in ("aprods","aorders"):
         if extras: return
         return listing(shop, action=="aorders", ident)
@@ -221,6 +242,8 @@ def item(shop, action, ident, extras, source, STATUSES, NEXT):
         return color_editor(shop,row,action,extras)
     if action=="aprod":
         rows=[]
+        if not row["paused"] and row["post"] in ("queued","off") and not row["post_id"]:
+            rows.append((shop.button("📣 Hozir kanalga chiqarish",f"apostnow:{ident}"),))
         if row["paused"]:
             rows.append((shop.button("▶️ Qayta ochish",f"aresume:{ident}"),shop.button("💰 Narx",f"aprice:{ident}")))
         else:
@@ -228,7 +251,7 @@ def item(shop, action, ident, extras, source, STATUSES, NEXT):
                          (shop.button("📷 Rasm qo‘shish",f"aphoto:{ident}"),shop.button("Yashirish",f"ahide:{ident}"))])
         rows.append((shop.button("🎨 Rang va rasmlarni tahrirlash",f"acolors:{ident}"),))
         rows.append((shop.button("‹ Mahsulotlar","aprods:0"),))
-        return shop.send(shop.admin,f"🛍 {row['title']}\nNarxi: {shop.money(row['price'])}"+("\n⏸ Buyurtma vaqtincha yopiq." if row["paused"] else "")+cj_watch.card_status(shop,ident)+("\nXitoy manbasi: "+fulfillment.obj(shop,f"manual:supplier:{ident}").get("source","") if shop.setting(f"manual:supplier:{ident}") else ""),reply_markup=shop.keys(*rows))
+        return shop.send(shop.admin,f"🛍 {row['title']}\nNarxi: {shop.money(row['price'])}"+("\n⏸ Buyurtma vaqtincha yopiq." if row["paused"] else "")+("\nKanal: "+({"sent":"chiqarilgan","queued":"navbatda","off":"chiqarilmagan","sending":"yuborilmoqda","check":"tekshirish kerak"}.get(row["post"],row["post"])))+cj_watch.card_status(shop,ident)+("\nXitoy manbasi: "+fulfillment.obj(shop,f"manual:supplier:{ident}").get("source","") if shop.setting(f"manual:supplier:{ident}") else ""),reply_markup=shop.keys(*rows))
     if action in ("aresume","aresumeok"):
         if not row["paused"]: return shop.send(shop.admin,"Mahsulot allaqachon ochiq.")
         if not cj_watch.can_resume(shop,ident):
