@@ -327,12 +327,19 @@ def pinduoduo_quote(shop,body,name):
     return q
 
 
-def wizard_start(shop, nonce, calculated=False, provider=None):
+def wizard_start(shop, nonce, calculated=False, provider=None, url=None):
     shop.add_wizard = {"nonce": nonce, "stage": "supplier" if calculated else "name", "calculated":calculated}
     shop.panel_step = ("wizard", nonce)
     if calculated and provider:
-        shop.add_wizard.update(provider=provider,stage="supplier_link")
-        return shop.send(shop.admin,provider+" · Asl mahsulot havolasini yuboring (bo‘lmasa -).",reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
+        w=shop.add_wizard
+        w.update(provider=provider,quick=True)
+        if provider==supplier_modes.SOURCES[0]:
+            w["stage"]="supplier_link"
+            return shop.send(shop.admin,"CJ mahsulot havolasini yuboring. Rasm, rang, o‘lcham va narx avtomatik olinadi.",reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
+        if url:
+            supplier_modes.source_for_link(provider,url)
+        w.update(supplier=provider+(" | "+url if url else ""),stage="name")
+        return shop.send(shop.admin,provider+" · Mahsulot nomini yozing. Havola bo‘lsa nomdan keyin | bilan qo‘shing.",reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
     if calculated:
         return shop.send(shop.admin,"🇨🇳 Qo‘lda import · Manba\nPlatforma nomi va mahsulot havolasini yozing. Masalan: Pinduoduo | https://...\nHavola bo‘lmasa faqat platforma nomini yozing.",reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
     return shop.send(shop.admin, "🛍 Mahsulot qo‘shish · 1/6\nMahsulot nomini yozing.", reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
@@ -346,6 +353,12 @@ def wizard_input(shop, nonce, body, msg):
         return shop.send(shop.admin,text,reply_markup=shop.keys(*rows,(shop.button("‹ Bekor qilish","manage:24"),)))
     stage=w["stage"]
     if stage=="supplier_link":
+        if w.get("quick") and w.get("provider")==supplier_modes.SOURCES[0]:
+            pid=cj_import.link_pid(body)
+            if not pid: return prompt("Faqat CJ mahsulotining rasmiy https://cjdropshipping.com/product/... havolasini yuboring.")
+            shop.add_wizard=None; shop.panel_step=None
+            import cj_approval
+            return cj_approval.start_manual(shop,pid)
         if body!='-' and not supplier_modes.link(body): return prompt("HTTPS havola yoki - yuboring.")
         w.update(supplier=w["provider"]+(" | "+supplier_modes.link(body) if body!='-' else ""),stage="name")
         return prompt("Mahsulot nomini yozing.")
@@ -355,23 +368,35 @@ def wizard_input(shop, nonce, body, msg):
         w.update(supplier=supplier,stage="name")
         return prompt("Mahsulotning o‘zbekcha nomini yozing.")
     if stage=="name":
+        if w.get("quick") and "|" in body:
+            body,raw=map(str.strip,body.split("|",1))
+            url=supplier_modes.link(raw)
+            if not url or url!=raw: return prompt("Nom | HTTPS havola shaklida yozing.")
+            try: supplier_modes.source_for_link(w["provider"],url)
+            except cj_import.CJError as err: return prompt(str(err))
+            w["supplier"]=w["provider"]+" | "+url
         if not 1<=len(body)<=85 or "\n" in body: return prompt("Nomni bitta qatorda (85 belgigacha) kiriting.")
         w.update(name=body,stage="price")
         if w.get("calculated"):
             w["stage"]="cost"
+            if w.get("quick"):
+                return prompt(supplier_modes.prompt(w["provider"]) or "Mahsulot narxini yozing.")
             if is_pinduoduo(w["supplier"]):
                 return prompt(f"🇨🇳 Pinduoduo · Faqat kiyim narxini yuanda yozing. Masalan: 39.8\nTaxminiy qadoqlangan vazn: {pinduoduo_estimated_grams(body)} g. Aniq vazn bo‘lsa: 39.8 700 (gramm).\nIchki yetkazish 0 yuan, xizmat 2 yuan; kargo, zaxira va ustama avtomatik.")
             special=supplier_modes.prompt(w.get("provider",supplier_modes.identify(w["supplier"]) if supplier_modes.identify(w["supplier"])!=supplier_modes.SOURCES[4] else supplier_modes.SOURCES[0]))
             if special: return prompt(special)
             return prompt("Narx hisoblash: valyuta, mahsulot narxi, Xitoy ichki yetkazish narxi, qadoqlangan vazn (gramm).\nMasalan: CNY 35 0 500\nUSD ham mumkin. 0 faqat ichki yetkazish haqiqatan bepul bo‘lsa. Kartadan konvertatsiya taxmini 2%; o‘zgartirish: FEE=0 yoki FEE=3. Brend/seriya uchun haqiqiy tarifni CARGO=13 yoki CARGO=11.5 qilib yozing. Skrinshotga qiymatlarni izoh qilib yuborish ham mumkin.")
         return prompt("2/6 · Sotuv narxini so‘mda yozing. Masalan: 250000")
-    if stage=="cost":
+    if stage in ("cost","cost_edit"):
         try: q=supplier_modes.manual(shop,w.get("provider",supplier_modes.identify(w["supplier"]) if supplier_modes.identify(w["supplier"])!=supplier_modes.SOURCES[4] else supplier_modes.SOURCES[0]),body,w["name"])
         except cj_import.CJError as err: return prompt(str(err))
         w.update(price=str(q["sale"]),quote=q,stage="sizes")
+        if stage=="cost_edit": return wizard_review(shop)
         if msg.get("photo"):
             w["reference_photo"]=msg["photo"][-1]["file_id"]
             w["reference_unique"]=msg["photo"][-1].get("file_unique_id")
+        if w.get("quick"):
+            return prompt(f"Sotuv narxi: {shop.money(q['sale'])} · taxminiy foyda: {shop.money(q['profit'])}"+"\n"+supplier_modes.assumptions(q)+"\nO‘lchamlarni yozing: M,L,XL")
         if q.get('pdd_quick'):
             return wizard_pdd_sizes(shop)
         return prompt(f"Hisoblandi: {shop.money(q['sale'])}\nOddiy tannarx: {shop.money(q['normal'])} · zaxirali: {shop.money(q['high'])}\nYagona zaxira: {q['reserve_percent']}% · Ustama: {q['markup']}%\nKonvertatsiya: {q['fee_percent']}% = {shop.money(q['fee_uzs'])} · Kargo: ${q['base_cargo']}/kg\nKurs va haqiqiy komissiya xariddan oldin tekshiriladi.\nO‘lchamlarni vergul bilan yozing: S,M,L,XL")
@@ -393,6 +418,9 @@ def wizard_input(shop, nonce, body, msg):
         if stage=="sizes":
             w["stage"]="colors"
             return prompt("4/6 · Ranglarni vergul bilan yozing. Masalan: Qora,Oq")
+        if w.get("quick"):
+            w.update(category=supplier_modes.category(w["name"]),stage="photo")
+            return wizard_photo_prompt(shop)
         w["stage"]="category"
         return prompt("5/6 · Toifani tanlang:",*((shop.button(label,f"awcat:{nonce}:{i}"),) for i,(label,_) in enumerate(WIZARD_CATEGORIES)),waiting=False)
     if stage=="photo":
@@ -468,6 +496,8 @@ def wizard_photo_prompt(shop, notice=""):
     elif not w.get("calculated"):
         rows.append((shop.button("Rasmsiz davom etish",f"awskip:{nonce}"),))
     rows.append((shop.button("‹ Bekor qilish","manage:24"),))
+    if w.get("quick"):
+        return shop.send(shop.admin,(notice+"\n" if notice else "")+"📷 Rasmlarni yuboring: "+w["colors"]+". Ranglar tartibida yoki izohga rang nomini yozing. Keyin «Rasmlar tayyor».",reply_markup=shop.keys(*rows))
     return shop.send(shop.admin,(notice+"\n\n" if notice else "")+
         "📷 Mahsulot rasmlari (1–10 ta)\nBarcha suratlarni bitta albomda yoki alohida yuboring. "
         "Tannarx ko‘rinmagan toza rasmlar bo‘lsin.\nRanglarga mos tartib: "+w["colors"]+
@@ -504,9 +534,12 @@ def wizard_review(shop):
     if w.get("calculated"):
         q=w["quote"]
         source_cost=(f"Asl narx: {q['cost']} CNY · ichki yetkazish 0 · xizmat 2 yuan · {q['grams']} g "+("(taxminiy)" if q['weight_estimated'] else "(kiritilgan)")) if q.get('pdd_quick') else f"Asl narx: {q['cost']} {q['currency']} · ichki yetkazish: {q['shipping']} · {q['grams']} g"
+        details+="\n"+supplier_modes.assumptions(q)
         details+="\nManba (faqat admin): "+w["supplier"]+"\n"+source_cost+f" \nKonvertatsiya: {q.get('fee_percent','0')}% · Kargo: ${q['base_cargo']}/kg\nZaxirali tannarx: {shop.money(q['high'])} · taxminiy foyda: {shop.money(q['profit'])}\nAniq variant, zaxira va yetkazish xariddan oldin qo‘lda tekshiriladi."
     channel="\n\nAvtopost yoqilgan: tasdiqlasangiz kanal navbatiga ham qo‘shiladi." if shop.setting("autopost")=="on" else "\n\nFaqat katalogga saqlanadi."
     rows=[(shop.button("✅ Saqlash",f"awconfirm:{w['nonce']}"),)]
+    if w.get("quick"):
+        rows.append((shop.button("✏️ Xarajatni o‘zgartirish",f"awcostedit:{w['nonce']}"),))
     if w.get("quote",{}).get("pdd_quick"):
         rows.append((shop.button("⚖️ Vaznni o‘zgartirish",f"awweight:{w['nonce']}"),))
     rows.append((shop.button("‹ Bekor qilish","manage:24"),))
@@ -516,6 +549,12 @@ def wizard_review(shop):
 def wizard_callback(shop, action, nonce, extras, source):
     w=shop.add_wizard
     if not w or w["nonce"]!=nonce: return shop.send(shop.admin,"Bu shakl eskirgan. Mahsulotlar bo‘limidan qayta boshlang.")
+    if action=="awcostedit" and w.get("quick") and w["stage"]=="confirm" and not extras:
+        w["stage"]="cost_edit"; shop.panel_step=("wizard",nonce)
+        extra={"Panda Market":" Aniqlashtirish: narx ichki-yetkazish gramm (masalan 150960 11100 700).",
+               "EPROLO":" Aniqlashtirish: narx ichki-yetkazish gramm (masalan 9.78 1.78 580).",
+               "Pinduoduo":" Aniqlashtirish: narx gramm (masalan 39.8 700)."}
+        return shop.send(shop.admin,supplier_modes.prompt(w["provider"])+extra.get(w["provider"],""),reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
     if action=="awweight" and w["stage"] in ("sizes","confirm") and w.get("quote",{}).get("pdd_quick") and not extras:
         w.update(weight_return=w["stage"],stage="pdd_weight")
         return wizard_pdd_weight_prompt(shop)
