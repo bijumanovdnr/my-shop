@@ -538,6 +538,9 @@ class Shop:
             if num == 54: return loyalty.smm_post(self)
             if num == 43: return admin_ui.wizard_start(self,update["update_id"])
             if num == 56: return admin_ui.wizard_start(self,update["update_id"],calculated=True)
+            if num == 67:
+                self.set_setting("look:auto","off" if self.setting("look:auto","on")=="on" else "on")
+                return admin_ui.menu(self,28)
             if num in (65,66):
                 import daily_look
                 return (daily_look.prompt if num==65 else daily_look.confirm)(self,int(time.time()))
