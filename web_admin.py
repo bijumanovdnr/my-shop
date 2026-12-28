@@ -41,6 +41,7 @@ def validate(data):
     title=str(data.get('title','')).strip()
     if not 1<=len(title)<=85 or '\n' in title: raise ValueError('Nom 1–85 belgi.')
     category=data.get('category')
+    if category=='auto': category=supplier_modes.category(title)
     if category not in ('ustki','pastki','oyoq','look','boshqa'): raise ValueError('Toifa.')
     fields=[]
     for key in ('sizes','colors'):
@@ -50,12 +51,15 @@ def validate(data):
     raw=str(data.get('link','')).strip()
     url=supplier_modes.link(raw)
     if raw and raw!=url: raise ValueError('Haqiqiy HTTPS havolani kiriting.')
+    if provider==supplier_modes.SOURCES[0]: raise ValueError('CJ mahsulot havolasini Telegram botga yuboring — avtomatik import qilinadi.')
+    if url: supplier_modes.source_for_link(provider,url)
     return provider,title,category,*fields,url
 
 def quote(db,data):
     provider,title,*_=validate(data)
     s=Settings(db)
-    return supplier_modes.manual(s,provider,str(data.get('cost','')),title)
+    q=supplier_modes.manual(s,provider,str(data.get('cost','')),title)
+    return {**q,'assumptions':supplier_modes.assumptions(q)}
 
 def upload(api,admin,encoded):
     if not isinstance(encoded,str) or len(encoded)>2_800_000: raise ValueError('Rasm hajmi 2 MB dan oshmasin.')

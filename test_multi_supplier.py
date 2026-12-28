@@ -16,6 +16,62 @@ class TestMultiSupplier(unittest.TestCase):
         q=supplier_modes.manual(self.shop,'Panda Market','150960 11100 700 8.9 12500','Kurtka')
         self.assertEqual(q['normal'],239935)
         self.assertEqual(q['base_cargo'],'8.9')
+    def test_quick_supplier_quotes_have_independent_costs(self):
+        self.shop.set_setting('cj:cargo:rate','9.49')
+        self.shop.set_setting('cj:margin','20')
+        rates={'CNY':'1700','USD':'12000'}
+        with patch('admin_ui.currency_rates',return_value=rates):
+            panda=supplier_modes.manual(self.shop,'Panda Market','150960','Kurtka')
+            pdd=supplier_modes.manual(self.shop,'Pinduoduo','39.8','Shim')
+            ep=supplier_modes.manual(self.shop,'EPROLO','9.78','Sviter')
+        self.assertEqual((panda['currency'],panda['base_cargo'],panda['shipping']),('UZS','8.9','15000'))
+        self.assertTrue(panda['shipping_estimated'])
+        self.assertEqual((pdd['currency'],pdd['base_cargo'],pdd['shipping']),('CNY','9.49','2'))
+        self.assertEqual((ep['currency'],ep['base_cargo'],ep['shipping']),('USD','9.49','5'))
+        self.assertTrue(ep['shipping_estimated'])
+        with patch('admin_ui.currency_rates',side_effect=AssertionError('No FX required')):
+            free=supplier_modes.manual(self.shop,'Erkin','100000','Shim')
+        self.assertEqual(free['normal'],100000)
+        self.assertEqual(free['sale'],135000)
+        self.assertEqual(free['base_cargo'],'0')
+    def test_only_official_links_route_to_cj(self):
+        self.assertEqual(supplier_modes.identify('https://eprolo.com/app/product/shirt'),'EPROLO')
+        self.assertEqual(supplier_modes.identify('https://evil.example/cjdropshipping.com/product/a'),'Erkin')
+        self.assertEqual(supplier_modes.identify('https://cjdropshipping.com.evil.example/product/a'),'Erkin')
+        self.assertEqual(supplier_modes.identify('https://mobile.yangkeduo.com/goods.html'),'Pinduoduo')
+    def test_quick_wizard_preview_no_supplier_api(self):
+        import admin_ui
+        self.shop.set_setting('cj:cargo:rate','9.49')
+        self.shop.set_setting('cj:margin','20')
+        admin_ui.wizard_start(self.shop,123,calculated=True,provider='Panda Market')
+        self.assertEqual(self.shop.add_wizard['stage'],'name')
+        admin_ui.wizard_input(self.shop,123,'Kurtka',{})
+        with patch('admin_ui.currency_rates',return_value={'CNY':'1700','USD':'12000'}):
+            admin_ui.wizard_input(self.shop,123,'150960',{})
+        admin_ui.wizard_input(self.shop,123,'M,L',{})
+        admin_ui.wizard_input(self.shop,123,'Qora',{})
+        self.assertEqual(self.shop.add_wizard['category'],'ustki')
+        self.assertEqual(self.shop.add_wizard['stage'],'photo')
+        admin_ui.wizard_input(self.shop,123,'Qora',{'photo':[{'file_id':'photo'}]})
+        admin_ui.wizard_callback(self.shop,'awphotos',123,[],1)
+        self.assertEqual(self.shop.add_wizard['stage'],'confirm')
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM products').fetchone()[0],0)
+        admin_ui.wizard_callback(self.shop,'awcostedit',123,[],1)
+        with patch('admin_ui.currency_rates',return_value={'CNY':'1700','USD':'12000'}):
+            admin_ui.wizard_input(self.shop,123,'150960 11100 700',{})
+        self.assertEqual(self.shop.add_wizard['stage'],'confirm')
+        self.assertEqual(self.shop.add_wizard['quote']['grams'],'700')
+        self.assertFalse(self.shop.add_wizard['quote']['shipping_estimated'])
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM products').fetchone()[0],0)
+    def test_cj_selected_only_accepts_cj_product_url(self):
+        import admin_ui
+        admin_ui.wizard_start(self.shop,42,calculated=True,provider='CJdropshipping')
+        with patch('cj_approval.start_manual') as call:
+            admin_ui.wizard_input(self.shop,42,'https://eprolo.com/app/product/shirt',{})
+            call.assert_not_called()
+            admin_ui.wizard_input(self.shop,42,'https://cjdropshipping.com/product/shirt-p-123.html',{})
+            call.assert_called_once_with(self.shop,'123')
+        self.assertIsNone(self.shop.add_wizard)
     def test_web_manual_and_idempotency(self):
         d={'provider':'Erkin','title':'Shim','category':'pastki','sizes':'M,L','colors':'Qora,Bej','link':'https://example.com/a','cost':'100000 0 500 9.49 12500','nonce':'0123456789abcdef','images':['a','b']}
         with patch('web_admin.upload',side_effect=['first','second']):
