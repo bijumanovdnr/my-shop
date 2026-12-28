@@ -191,7 +191,10 @@ def card(shop,row,statuses,next_states):
     elif has_manual_source(shop,row):
         m=obj(shop,f"manual:supplier:{row['product']}")
         q=m.get("quote",{})
-        lines.append("\n🇨🇳 Qo‘lda Xitoy manbasi: "+m.get("source",""))
+        lines.append("\nManba: "+m.get("source",""))
+        from supplier_modes import link
+        url=link(m.get("source",""))
+        if url: rows.append(({"text":"🔗 Asl mahsulotni ochish","url":url},))
         lines.append(f"Saqlangan tannarx: {q.get('cost','—')} {q.get('currency','')} · {q.get('grams','—')} g")
         lines.append("Joriy narx, variant, zaxira va omborni platformada tekshiring.")
         if row["status"] in ("yangi","qabul"):
