@@ -79,3 +79,14 @@ class EproloLinkTests(unittest.TestCase):
         self.assertEqual(record['grams'],'500')
         row['variantlist'][0]['imagesid']=9
         self.assertIsNone(admin_ui.eprolo_record(row))
+
+    def test_currency_outage_fallback_expires(self):
+        import admin_ui
+        ref=admin_ui.EPROLO_FX_REFERENCE
+        with patch('admin_ui.currency_rates',side_effect=OSError('offline')), patch('admin_ui.time.time',return_value=ref['at']+3*86400):
+            q=admin_ui.eprolo_cost_quote(self.shop,'9.36 5 600','Sviter')
+            self.assertEqual(q['usd_rate'],ref['USD'])
+            self.assertIn('zaxira kursi',q['fx_note'])
+            self.assertGreater(q['sale'],q['high'])
+        with patch('admin_ui.currency_rates',side_effect=OSError('offline')), patch('admin_ui.time.time',return_value=ref['at']+4*86400+1):
+            with self.assertRaises(CJError): admin_ui.eprolo_cost_quote(self.shop,'9.36 5 600','Sviter')
