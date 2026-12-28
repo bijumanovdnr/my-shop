@@ -1,6 +1,7 @@
 """Read-only public storefront. All orders are confirmed inside Telegram."""
 import json
 import customer_profile
+import web_admin
 import telegram_webhook
 import base64
 import logging
@@ -16,6 +17,9 @@ from urllib.parse import urlsplit
 
 WEB = Path(__file__).resolve().parent / "web"
 ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
+          "/admin": ("admin.html", "text/html; charset=utf-8"),
+          "/admin.js": ("admin.js", "application/javascript; charset=utf-8"),
+          "/admin.css": ("admin.css", "text/css; charset=utf-8"),
           "/app.js": ("app.js", "application/javascript; charset=utf-8"),
           "/style.css": ("style.css", "text/css; charset=utf-8"),
           "/placeholder.svg": ("placeholder.svg", "image/svg+xml")}
@@ -27,7 +31,7 @@ CSP = ("default-src 'self'; script-src 'self' https://telegram.org; "
 LOG = logging.getLogger("donwear")
 
 
-def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, api=None, trial=False, database_url=None, bot_token=None, inbox=None):
+def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, api=None, trial=False, database_url=None, bot_token=None, inbox=None, admin_id=None):
     assets = {route: ((WEB / name).read_bytes(), mime) for route, (name, mime) in ASSETS.items()}
     assets["/cover.webp"] = (base64.b64decode((WEB / "cover.b64").read_bytes()), "image/webp")
     for season in ("winter","spring","summer","autumn"):
@@ -75,6 +79,16 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
         return item
 
     class Handler(BaseHTTPRequestHandler):
+        def owner(self):
+            try:
+                auth=self.headers.get("Authorization","")
+                if not admin_id or not auth.startswith("tma "): return False
+                return int(customer_profile.verify(auth[4:],bot_token)["id"])==int(admin_id)
+            except (ValueError,TypeError,OverflowError): return False
+
+        def admin_json(self,status,payload):
+            return self.reply(status,json.dumps(payload,ensure_ascii=False).encode(),"application/json; charset=utf-8")
+
         server_version = "DonWear"
         # Don't retain visitors' addresses, paths or query parameters in application logs.
         def log_message(self, *_):
@@ -96,6 +110,22 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
                     pass
 
         def do_POST(self):
+            route=urlsplit(self.path).path
+            if route in ("/api/admin/quote","/api/admin/create"):
+                if not self.owner(): return self.admin_json(403,{"error":"Admin kirishi kerak."})
+                try:
+                    size=int(self.headers.get("Content-Length","0"))
+                    if not 0<size<=28_000_000: return self.admin_json(413,{"error":"Fayl hajmi katta."})
+                    self.connection.settimeout(20)
+                    data=json.loads(self.rfile.read(size))
+                    if not isinstance(data,dict): raise ValueError("Ma’lumot.")
+                    with web_admin.writer(path,database_url) as db:
+                        result=web_admin.quote(db,data) if route.endswith("/quote") else web_admin.create(db,data,api,int(admin_id))
+                    return self.admin_json(200,result)
+                except (ValueError,TypeError,ArithmeticError,KeyError,web_admin.cj_import.CJError) as exc:
+                    return self.admin_json(400,{"error":str(exc)[:300]})
+                except Exception:
+                    return self.admin_json(503,{"error":"Vaqtincha ishlamadi."})
             if urlsplit(self.path).path != telegram_webhook.PATH or not inbox:
                 return self.reply(404,b"Not found","text/plain")
             secret=self.headers.get("X-Telegram-Bot-Api-Secret-Token","")
@@ -122,6 +152,12 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
             route = urlsplit(self.path).path
             if route in assets:
                 return self.reply(200, *assets[route], cache="public, max-age=86400" if route == "/cover.webp" or route.startswith("/season/") else "no-store")
+            if route == "/api/admin":
+                if not self.owner(): return self.admin_json(403,{"error":"Admin kirishi kerak."})
+                try:
+                    with catalog_reader(db_uri,database_url) as db:
+                        return self.admin_json(200,web_admin.list_data(db))
+                except Exception: return self.admin_json(503,{"error":"Vaqtincha ishlamadi."})
             if route == "/api/me":
                 try:
                     auth=self.headers.get("Authorization","")
