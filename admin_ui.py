@@ -345,6 +345,158 @@ def pinduoduo_quote(shop,body,name):
     return q
 
 
+# EPROLO link import: official catalogue only after confirmed free allowance.
+# The supplier does not document a direct slug lookup. Never crawl catalogue pages.
+# This short-lived snapshot was verified on the supplier's product page, not via API.
+EPROLO_VERIFIED = {
+    "key": "american-lazy-style-heavy-knit-sweater-for-men-and-women-autumnwinter-new-high-street-loose-couple-casual-round-neck-knitwear-pullover",
+    "at": 1798485997,
+    "name": "Erkaklar va ayollar uchun keng trikotaj sviter",
+    "cost": "9.36", "grams": "600", "sizes": ["S","M","L","XL","XXL"],
+    "colors": ["Qora","To‘q kulrang","Och kulrang"],
+    "images": [
+        "https://shopifyfile.oss-us-west-1.aliyuncs.com/attached/pingtai/202601/045D122CF5A1E86BA9D5B3662AA4A424.jpg",
+        "https://shopifyfile.oss-us-west-1.aliyuncs.com/attached/pingtai/202601/60D9AD96CD34884041857F2D82A472D9.jpg",
+        "https://shopifyfile.oss-us-west-1.aliyuncs.com/attached/pingtai/202601/9527B5D744A66590B4BF2F928C4092ED.jpg",
+    ],
+    "note": "EPROLO saytida 3 rang, 15 variant narxi/vazni ko‘rildi. Xitoyga $1.78 faqat bitta tekshirilgan hisob; qolganlari tasdiqlanmagan."
+}
+
+
+def eprolo_key(url):
+    """Strict product paths; never follow or fetch an admin-supplied URL."""
+    from urllib.parse import urlsplit, parse_qs
+    try:
+        p=urlsplit(url)
+        if p.scheme!="https" or p.hostname not in ("eprolo.com","www.eprolo.com") or p.username or p.password or p.port not in (None,443): return ""
+        slug=re.fullmatch(r"/app/product/([a-zA-Z0-9-]{1,250})/?",p.path)
+        if slug: return slug.group(1).lower()
+        if p.path=="/app/mproductdetail.html":
+            ids=parse_qs(p.query).get("id",[])
+            if len(ids)==1 and re.fullmatch(r"[0-9]{1,20}",ids[0]): return "id:"+ids[0]
+    except (ValueError,TypeError): pass
+    return ""
+
+
+def eprolo_photo(url):
+    from urllib.parse import urlsplit
+    try:
+        p=urlsplit(url)
+        return (p.scheme=="https" and p.hostname in ("shopifyfile.oss-us-west-1.aliyuncs.com","shopifyfile.oss-accelerate.aliyuncs.com") and not p.username and not p.password and p.port in (None,443) and p.path.startswith("/attached/") and len(url)<500)
+    except (ValueError,TypeError): return False
+
+
+def eprolo_label(value):
+    names={"black":"Qora","white":"Oq","dark gray":"To‘q kulrang","dark grey":"To‘q kulrang",
+           "light gray":"Och kulrang","light grey":"Och kulrang","gray":"Kulrang","grey":"Kulrang",
+           "beige":"Bej","brown":"Jigarrang","navy":"To‘q ko‘k","blue":"Ko‘k","green":"Yashil","red":"Qizil"}
+    return names.get(value.casefold(),value)
+
+
+def eprolo_record(row):
+    """Fail closed for ambiguous option names, incomplete grids, missing prices/photos.
+    Only documented catalogue fields; no inferred availability or variant combinations.
+    """
+    try:
+        title=cj_import.text(row["title"],85)
+        if not title or str(row.get("status","")).lower() not in ("1","active","published","on","true"): return None
+        opts={str(x["name"]).strip().casefold():int(x["position"]) for x in row["optionlist"]}
+        col=opts.get("color",opts.get("colour")); size=opts.get("size")
+        if set(opts.values())!={1,2} or col not in (1,2) or size not in (1,2) or col==size: return None
+        imgs={str(x["id"]):x["src"] for x in row["imagelist"] if eprolo_photo(x.get("src"))}
+        colors={}; sizes=[]; pairs=set(); costs=[]; grams=[]
+        for v in row["variantlist"]:
+            if str(v["productid"])!=str(row["id"]): return None
+            if cj_import.number(v["inventory_quantity"])<=0: continue
+            c=eprolo_label(str(v[f"option{col}"]).strip()); z=str(v[f"option{size}"]).strip()
+            if any(not x or len(x)>20 or "," in x or "\n" in x for x in (c,z)): return None
+            photo=imgs.get(str(v["imagesid"]))
+            if not photo or (c in colors and colors[c]!=photo): return None
+            if (c,z) in pairs: return None
+            colors[c]=photo
+            if z not in sizes: sizes.append(z)
+            pairs.add((c,z))
+            costs.append(cj_import.number(v["cost"])); grams.append(cj_import.number(v["weight"]))
+        if not 1<=len(colors)<=10 or not 1<=len(sizes)<=10 or len(pairs)!=len(colors)*len(sizes) or len(set(colors.values()))!=len(colors) or min(costs)<=0 or min(grams)<=0 or max(grams)>100000: return None
+        return {"at":int(time.time()),"name":title,"cost":str(max(costs)),"grams":str(max(grams)),
+                "sizes":sizes,"colors":list(colors),"images":list(colors.values()),
+                "note":"Rasmiy katalog: eng yuqori kiyim narxi va vazn olindi. Xitoy ichki jo‘natma taxminiy; ombor va zaxira buyurtmadan oldin tekshiriladi."}
+    except (KeyError,ValueError,TypeError,AttributeError,cj_import.CJError): return None
+
+
+def eprolo_lookup(shop,key):
+    import eprolo_read
+    now=int(time.time())
+    if key==EPROLO_VERIFIED["key"] and 0<=now-EPROLO_VERIFIED["at"]<86400:
+        return dict(EPROLO_VERIFIED)
+    if not eprolo_read.config(): return None
+    # One page on explicit owner action, reused for six hours across all links.
+    # No search loop, undocumented requests, write API, or AI model.
+    try:
+        cache=json.loads(shop.setting("eprolo:link:catalogue","{}"))
+    except (ValueError,TypeError): cache={}
+    if not isinstance(cache,dict): cache={}
+    if not 0<=now-cache.get("at",0)<21600:
+        # Store the attempt before the call, including failed calls; no immediate retries.
+        cache={"at":now,"records":[]}
+        shop.set_setting("eprolo:link:catalogue",json.dumps(cache))
+        try:
+            for row in eprolo_read.Client(shop.db).catalogue(1):
+                if not isinstance(row,dict): continue
+                data=eprolo_record(row)
+                if data:
+                    cache["records"].append({"keys":[str(row.get("handle","")).strip("/").lower(),"id:"+str(row["id"])],"data":data})
+            shop.set_setting("eprolo:link:catalogue",json.dumps(cache,ensure_ascii=False))
+        except (cj_import.CJError,ValueError,TypeError): return None
+    matches=[r["data"] for r in cache.get("records",[]) if key in r["keys"]]
+    return matches[0] if len(matches)==1 else None
+
+
+def eprolo_link_start(shop, url):
+    w=shop.add_wizard
+    key=eprolo_key(url)
+    if not key:
+        w.update(stage="supplier_link")
+        return shop.send(shop.admin,"EPROLO mahsulot havolasini yuboring (eprolo.com/app/product/… yoki mproductdetail.html?id=…).",reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
+    # Drop tracking parameters for slug links, keep exact numeric ID for ID links.
+    url="https://eprolo.com/app/"+("mproductdetail.html?id="+key[3:] if key.startswith("id:") else "product/"+key)
+    w.update(supplier="EPROLO | "+url,stage="name")
+    existing=shop.setting("eprolo:published:"+key)
+    if existing:
+        shop.add_wizard=None; shop.panel_step=None
+        return shop.send(shop.admin,"Bu mahsulot katalogda bor: #"+existing+". Takrorlanmadi.")
+    data=eprolo_lookup(shop,key)
+    if not data:
+        # API is intentionally not used before free limits are confirmed. Ask for
+        # one compact data entry instead of fabricating a price/size or image.
+        w["stage"]="ep_compact"
+        return shop.send(shop.admin,"EPROLO · Bu havola uchun tayyor katalog ma’lumoti topilmadi. Bepul API limiti tasdiqlanmasa API ishlatilmaydi.\nBitta xabarda yuboring: nom | dollar narxi | Xitoy ichki $ | gramm | o‘lchamlar | ranglar\nMasalan: Sviter | 9.36 | 1.78 | 600 | S,M,L | Qora,Kulrang\nKeyin faqat rang rasmlari va tasdiq.",reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
+    # Observed product weight; reserve for uncertain packed weight and local freight.
+    domestic=shop.setting("supplier:eprolo:domestic","5")
+    try:
+        q=supplier_modes.manual(shop,"EPROLO",f"{data['cost']} {domestic} {data['grams']}",data["name"])
+    except cj_import.CJError as err:
+        w.update(stage="ep_compact")
+        return shop.send(shop.admin,str(err)+"\nTarifni tekshirib, havolani qayta yuboring.",reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
+    q.update(shipping_estimated=True,weight_estimated=True)
+    w.update(name=data["name"],price=str(q["sale"]),quote=q,sizes=",".join(data["sizes"]),colors=",".join(data["colors"]),
+             category=supplier_modes.category(data["name"]),stage="photo",photos=[],ep_note=data["note"],ep_at=data["at"])
+    # Telegram fetches only known supplier image hosts. Keep actual Telegram
+    # file IDs, not remote URLs, and bind each color explicitly.
+    for i,(color,image) in enumerate(zip(data["colors"],data["images"])):
+        if not eprolo_photo(image): continue
+        try:
+            result=shop.api.call("sendPhoto",chat_id=shop.admin,photo=image,caption=color)
+            files=result.get("photo") or []
+            file_id=files[-1].get("file_id") if files else None
+            if file_id and not any(p["id"]==file_id for p in w["photos"]):
+                w["photos"].append({"id":file_id,"order":i,"color":i})
+        except Exception:
+            # Image failure must not publish or block manual recovery.
+            continue
+    return wizard_review(shop)
+
+
 def wizard_start(shop, nonce, calculated=False, provider=None, url=None):
     shop.add_wizard = {"nonce": nonce, "stage": "supplier" if calculated else "name", "calculated":calculated}
     shop.panel_step = ("wizard", nonce)
@@ -354,6 +506,10 @@ def wizard_start(shop, nonce, calculated=False, provider=None, url=None):
         if provider==supplier_modes.SOURCES[0]:
             w["stage"]="supplier_link"
             return shop.send(shop.admin,"CJ mahsulot havolasini yuboring. Rasm, rang, o‘lcham va narx avtomatik olinadi.",reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
+        if provider==supplier_modes.SOURCES[1]:
+            w["stage"]="supplier_link"
+            if url: return eprolo_link_start(shop,url)
+            return shop.send(shop.admin,"EPROLO mahsulot havolasini yuboring.",reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
         if url:
             supplier_modes.source_for_link(provider,url)
         w.update(supplier=provider+(" | "+url if url else ""),stage="name")
@@ -371,6 +527,8 @@ def wizard_input(shop, nonce, body, msg):
         return shop.send(shop.admin,text,reply_markup=shop.keys(*rows,(shop.button("‹ Bekor qilish","manage:24"),)))
     stage=w["stage"]
     if stage=="supplier_link":
+        if w.get("provider")==supplier_modes.SOURCES[1]:
+            return eprolo_link_start(shop,body)
         if w.get("quick") and w.get("provider")==supplier_modes.SOURCES[0]:
             pid=cj_import.link_pid(body)
             if not pid: return prompt("Faqat CJ mahsulotining rasmiy https://cjdropshipping.com/product/... havolasini yuboring.")
@@ -380,6 +538,20 @@ def wizard_input(shop, nonce, body, msg):
         if body!='-' and not supplier_modes.link(body): return prompt("HTTPS havola yoki - yuboring.")
         w.update(supplier=w["provider"]+(" | "+supplier_modes.link(body) if body!='-' else ""),stage="name")
         return prompt("Mahsulot nomini yozing.")
+    if stage=="ep_compact":
+        if eprolo_key(body): return eprolo_link_start(shop,body)
+        parts=[x.strip() for x in body.split("|")]
+        if len(parts)!=6 or not 1<=len(parts[0])<=85 or any("\n" in x for x in parts):
+            return prompt("Nom | dollar narxi | Xitoy ichki $ | gramm | o‘lchamlar | ranglar")
+        name,cost,shipping,grams,sizes,colors=parts
+        sizes=[v.strip() for v in sizes.split(",")]; colors=[v.strip() for v in colors.split(",")]
+        if any(not 1<=len(vs)<=10 or len({v.casefold() for v in vs})!=len(vs) or any(not 1<=len(v)<=20 for v in vs) for vs in (sizes,colors)):
+            return prompt("O‘lcham va ranglarni vergul bilan, takrorlamasdan yozing.")
+        try:
+            q=supplier_modes.manual(shop,"EPROLO",f"{cost} {shipping} {grams}",name)
+        except cj_import.CJError as err: return prompt(str(err))
+        w.update(name=name,price=str(q["sale"]),quote=q,sizes=",".join(sizes),colors=",".join(colors),category=supplier_modes.category(name),stage="photo",photos=[])
+        return wizard_photo_prompt(shop)
     if stage=="supplier":
         supplier=body.strip()
         if not 2<=len(supplier)<=500 or "\n" in supplier: return prompt("Platforma nomini va ixtiyoriy havolasini bitta qatorda yozing.")
@@ -559,6 +731,8 @@ def wizard_review(shop):
         source_cost=(f"Asl narx: {q['cost']} CNY · ichki yetkazish 0 · xizmat 2 yuan · {q['grams']} g "+("(taxminiy)" if q['weight_estimated'] else "(kiritilgan)")) if q.get('pdd_quick') else f"Asl narx: {q['cost']} {q['currency']} · ichki yetkazish: {q['shipping']} · {q['grams']} g"
         details+="\n"+supplier_modes.assumptions(q)
         details+="\nManba (faqat admin): "+w["supplier"]+"\n"+source_cost+f" \nKonvertatsiya: {q.get('fee_percent','0')}% · Kargo: ${q['base_cargo']}/kg\nZaxirali tannarx: {shop.money(q['high'])} · taxminiy foyda: {shop.money(q['profit'])}\nAniq variant, zaxira va yetkazish xariddan oldin qo‘lda tekshiriladi."
+    if w.get("ep_note"):
+        details+="\n⚠️ "+w["ep_note"]+"\nHaqiqiy ichki yetkazish, qadoq va mavjudlik xariddan oldin tekshiriladi."
     channel="\n\nAvtopost yoqilgan: tasdiqlasangiz kanal navbatiga ham qo‘shiladi." if shop.setting("autopost")=="on" else "\n\nFaqat katalogga saqlanadi."
     rows=[(shop.button("✅ Saqlash",f"awconfirm:{w['nonce']}"),)]
     if w.get("quick"):
@@ -600,6 +774,8 @@ def wizard_callback(shop, action, nonce, extras, source):
     if action=="awskip" and w["stage"]=="photo" and not extras and not w.get("calculated") and not w.get("photos"):
         return wizard_review(shop)
     if action=="awconfirm" and w["stage"]=="confirm" and not extras:
+        if w.get("ep_at") and not 0<=int(time.time())-w["ep_at"]<86400:
+            return shop.send(shop.admin,"EPROLO ma’lumoti eskirdi. Yangilangan narxni tekshirib havolani qayta yuboring.",reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
         shop.add_wizard=None; shop.panel_step=None
         data="\n".join(w[k] for k in ("name","price","sizes","colors","category"))
         msg={"photo":[{"file_id":w["photo"]}]} if w.get("photo") else {}
