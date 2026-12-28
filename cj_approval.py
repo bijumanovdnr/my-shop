@@ -586,7 +586,7 @@ def approve(shop,ident,source,client):
         shop.db.execute('INSERT INTO settings VALUES(?,?)',('description:'+str(pid),q['description']+(' · Narx taxminiy. Mavjudligi va yakuniy xarajat buyurtmadan oldin tasdiqlanadi.' if estimated else '')))
         shop.db.execute('INSERT INTO settings VALUES(?,?)',('cj:product:'+str(pid),json.dumps({'pid':q['pid'],'vid':q['vid'],'manual_link':manual,'estimated':estimated,'supplier':variant,'choices':choices,'name':fresh['title'],'sku':fresh.get('sku',''),'exchange':q['fx'],**q['tariff'],'domestic':str(max(cj.number(x['freight']['usd']) for x in choices)),'shipping':{x['variant']['vid']:x['freight'] for x in choices}})))
         shop.db.execute('DELETE FROM settings WHERE key IN (?,?)',('cj:approval:'+str(ident),'cj:pricing:'+q['pid']))
-    return shop.send(shop.admin,f'✅ Mahsulot #{pid} sayt va bot katalogiga qo‘shildi. '+('Kanalga yuborish navbatida. /posts orqali tekshiring.' if post=='queued' else 'Avtopost o‘chiq: faqat katalogga saqlandi.'),screen=True)
+    return shop.send(shop.admin,f'✅ Mahsulot #{pid} sayt va bot katalogiga qo‘shildi. '+('Kanalga yuborish navbatida. /posts orqali tekshiring.' if post=='queued' else 'Avtopost o‘chiq: faqat katalogga saqlandi.'),reply_markup=shop.post_product_keys(pid),screen=True)
 
 def grouped(shop):
     items=[]
