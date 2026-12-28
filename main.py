@@ -507,7 +507,7 @@ class Shop:
                 self.ask_pending.add(uid)
                 return self.send(uid, "Savolingizni yozib yuboring. Inshaalloh, do‘konimiz imkon qadar tez javob beradi. 🤍", reply_markup=self.keys((self.button("‹ Menyu", "menu:0"),)))
             return
-        if action in ("awcat","awskip","awphotos","awreset","awconfirm","awweight","awauto","awweightback"):
+        if action in ("awcat","awskip","awphotos","awreset","awconfirm","awweight","awauto","awweightback","awcostedit"):
             if uid != self.admin: return
             return admin_ui.wizard_callback(self,action,int(value),extras,update["update_id"])
         if action.startswith("a") and action in ("aprods","aorders","aprod","aorder","astatus","acost","aprice","asale","aphoto","ahide","ahideok","acjref","acjtrack","acjcost","apay","apayok","aresume","aresumeok","acolors","acolor","acolorpage","acolorsave"):
@@ -546,7 +546,7 @@ class Shop:
                 return (daily_look.prompt if num==65 else daily_look.confirm)(self,int(time.time()))
             if num == 59:
                 import supplier_modes
-                return self.send(uid,"Mahsulot manbasini tanlang. CJ havolasi avtomatik import; qolganlari qo‘lda.",reply_markup=self.keys(*((self.button(name,f"manage:{60+i}"),) for i,name in enumerate(supplier_modes.SOURCES)),(self.button("‹ Orqaga","manage:24"),)))
+                return self.send(uid,"Mahsulot manbasini tanlang. Har biri o‘z narxlash tartibida.",reply_markup=self.keys(*((self.button(name,f"manage:{60+i}"),) for i,name in enumerate(supplier_modes.SOURCES)),(self.button("‹ Orqaga","manage:24"),)))
             if 60<=num<=64:
                 import supplier_modes
                 return admin_ui.wizard_start(self,update["update_id"],calculated=True,provider=supplier_modes.SOURCES[num-60])
@@ -1000,7 +1000,7 @@ class Shop:
             return self.admin_command("/reply",str(target)+" "+body,msg,update["update_id"])
         if uid == self.admin and msg.get("text"):
             cj_pid=cj_import.link_pid(body)
-            if cj_pid and (not self.add_wizard or self.add_wizard.get("provider") in (None,"CJdropshipping")):
+            if cj_pid and not self.panel_step and not self.add_wizard:
                 self.panel_step=None
                 import cj_approval
                 return cj_approval.start_manual(self,cj_pid)
@@ -1009,8 +1009,7 @@ class Shop:
             url=supplier_modes.link(body)
             provider=supplier_modes.identify(url)
             if url and provider in (supplier_modes.SOURCES[1],supplier_modes.SOURCES[2],supplier_modes.SOURCES[3]):
-                admin_ui.wizard_start(self,update["update_id"],calculated=True,provider=provider)
-                return admin_ui.wizard_input(self,update["update_id"],url,msg)
+                return admin_ui.wizard_start(self,update["update_id"],calculated=True,provider=provider,url=url)
         if uid == self.admin and self.panel_step:
             step, self.panel_step = self.panel_step, None
             if not body.startswith("/"):
