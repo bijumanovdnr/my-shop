@@ -69,6 +69,14 @@ class TestMultiSupplier(unittest.TestCase):
             server=make_http(path,port=0,admin_id=1,bot_token='secret')
             t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
             try:
+                origin=f'http://127.0.0.1:{server.server_address[1]}'
+                with urllib.request.urlopen(origin+'/admin') as page:
+                    markup=page.read().decode()
+                    self.assertIn('id="pastephotos"',markup)
+                    self.assertIn('accept="image/*"',markup)
+                    self.assertIn("img-src 'self' blob: data:",page.headers['Content-Security-Policy'])
+                with urllib.request.urlopen(origin+'/') as page:
+                    self.assertNotIn("blob:",page.headers['Content-Security-Policy'])
                 for route,body in [('/api/admin',None),('/api/admin/create',b'{}')]:
                     with self.assertRaises(urllib.error.HTTPError) as e: urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{server.server_address[1]}'+route,data=body))
                     self.assertEqual(e.exception.code,403)
