@@ -860,7 +860,19 @@ class Shop:
                 if not old: self.link_channel_post(msg,source)
                 return self.best_effort(self.admin, f"✅ Kanal posti #{mid} katalogda yangilandi. /shop")
             queued = self.setting("autopost") == "on"
+            ep_key = ""
+            if manual_supplier and manual_supplier.get("source","").startswith("EPROLO | "):
+                ep_key=admin_ui.eprolo_key(manual_supplier["source"].split(" | ",1)[1])
             with self.db:
+                if ep_key:
+                    # Cross-restart/concurrent protection; lock the source key
+                    # on Postgres. SQLite transactions are serialized by the bot.
+                    lock="eprolo:published:"+ep_key
+                    self.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",(lock,""))
+                    select="SELECT value FROM settings WHERE key=?"+(" FOR UPDATE" if self.persistent else "")
+                    old=self.db.execute(select,(lock,)).fetchone()["value"]
+                    if old:
+                        return self.send(self.admin,"Bu EPROLO mahsuloti avval katalogga qo‘shilgan: #"+old+". Takrorlanmadi.")
                 self.db.execute("INSERT INTO products(id,title,price,sizes,colors,photo,post,source,category)"
                     " VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source) DO NOTHING", (source if self.relay else None, parts[0], int(parts[1]), json.dumps(options[0]),
                     json.dumps(options[1]), photo, "queued" if queued else "off", source, category))
@@ -872,6 +884,8 @@ class Shop:
                 if manual_supplier:
                     self.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",
                         (f"manual:supplier:{pid}",json.dumps(manual_supplier,ensure_ascii=False)))
+                if ep_key:
+                    self.db.execute("UPDATE settings SET value=? WHERE key=?",(str(pid),lock))
             return self.send(self.admin, f"✅ Mahsulot #{pid} muvaffaqiyatli qo‘shildi!\n\n"
                 f"🛍 {parts[0]}\n💰 {self.money(int(parts[1]))}\n"
                 "Katalog va saytda ko‘rishingiz mumkin. /shop"
@@ -1025,6 +1039,13 @@ class Shop:
             self.panel_step=None
             return self.admin_command("/reply",str(target)+" "+body,msg,update["update_id"])
         if uid == self.admin and msg.get("text"):
+            # A new standalone EPROLO product link can replace a finished
+            # preview, or restart its own wizard. Never consume a card,
+            # customer reply, CJ link, or other active admin input.
+            if admin_ui.eprolo_key(body) and (not self.panel_step or
+                    (self.add_wizard and self.add_wizard.get("provider")=="EPROLO" and
+                     self.panel_step==("wizard",self.add_wizard["nonce"]))):
+                return admin_ui.wizard_start(self,update["update_id"],calculated=True,provider="EPROLO",url=body)
             cj_pid=cj_import.link_pid(body)
             if cj_pid and not self.panel_step and not self.add_wizard:
                 self.panel_step=None
