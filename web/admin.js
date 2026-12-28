@@ -10,6 +10,68 @@ async function refresh(){const p=await request('');if(!$('provider').options.len
 $('provider').onchange=()=>{$('hint').textContent=hints[$('provider').value];$('sale').value='';};
 for(const nav of document.querySelectorAll('nav button'))nav.onclick=()=>{for(const id of ['add','products','orders'])$(id).hidden=id!==nav.dataset.tab;};
 $('quote').onclick=async()=>{try{const q=await request('/quote',body());$('sale').value=q.sale;$('result').textContent=`Zaxirali tannarx: ${q.high.toLocaleString()} so‘m · Foyda: ${q.profit.toLocaleString()} so‘m`;}catch(e){$('result').textContent=e.message;}};
-function encode(f){return new Promise((resolve,reject)=>{if(f.size>2000000)return reject(Error('Har rasm 2 MB gacha.'));const r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=reject;r.readAsDataURL(f);});}
-$('form').onsubmit=async e=>{e.preventDefault();$('save').disabled=true;try{const fs=[...$('images').files];if(!fs.length||fs.length>10)throw Error('1–10 ta rasm yuklang.');const images=await Promise.all(fs.map(encode));const p=await request('/create',{...body(),images,queue:$('queue').checked,nonce});$('result').textContent='Saqlandi: #'+p.id;$('form').reset();nonce=crypto.randomUUID();await refresh();}catch(e){$('result').textContent=e.message;}finally{$('save').disabled=false;}};
+const photos=[];
+let imageWork=Promise.resolve(), saving=false;
+function photoStatus(message=''){$('photostatus').textContent=photos.length+'/10 ta rasm'+(message?' · '+message:'');}
+function renderPhotos(message=''){
+  $('photolist').replaceChildren();
+  photos.forEach((photo,i)=>{
+    const card=document.createElement('div');card.className='photoitem';
+    const img=document.createElement('img');img.src=photo;img.alt=(i+1)+'-rasm';
+    const actions=document.createElement('div');actions.className='photocontrols';
+    const label=document.createElement('span');label.textContent=String(i+1);
+    function control(text,title,cb,disabled=false){const b=document.createElement('button');b.type='button';b.textContent=text;b.setAttribute('aria-label',title);b.disabled=disabled||saving;b.onclick=cb;return b;}
+    actions.append(label,control('‹','Oldinga surish',()=>{[photos[i-1],photos[i]]=[photos[i],photos[i-1]];renderPhotos();},i===0),control('›','Orqaga surish',()=>{[photos[i+1],photos[i]]=[photos[i],photos[i+1]];renderPhotos();},i===photos.length-1),control('×','Rasmni o‘chirish',()=>{photos.splice(i,1);renderPhotos();}));
+    card.append(img,actions);$('photolist').append(card);
+  });photoStatus(message);
+}
+async function asJpeg(file){
+  if(file.size>15_000_000)throw Error('Asl rasm 15 MB dan katta.');
+  const url=URL.createObjectURL(file);
+  try{
+    const img=new Image();img.src=url;await img.decode();
+    if(!img.naturalWidth||!img.naturalHeight||img.naturalWidth*img.naturalHeight>40_000_000)throw Error('Rasm o‘lchami juda katta.');
+    const ratio=Math.min(1,1600/Math.max(img.naturalWidth,img.naturalHeight));
+    const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(img.naturalWidth*ratio));canvas.height=Math.max(1,Math.round(img.naturalHeight*ratio));
+    const ctx=canvas.getContext('2d');if(!ctx)throw Error('Rasmni tayyorlab bo‘lmadi.');
+    ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);
+    for(const quality of [0.9,0.75,0.6,0.45]){const data=canvas.toDataURL('image/jpeg',quality);if(data.startsWith('data:image/jpeg;base64,')&&data.length<2_666_000)return data;}
+    throw Error('Rasmni 2 MB gacha siqib bo‘lmadi.');
+  }finally{URL.revokeObjectURL(url);}
+}
+function addPhotos(files){
+  if(saving)return;
+  const list=Array.from(files);
+  imageWork=imageWork.then(async()=>{
+    let issue='';
+    for(const file of list){
+      if(photos.length>=10){issue='10 ta rasm chegarasi.';break;}
+      if(!file.type.startsWith('image/')&&!/\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i.test(file.name||'')){issue='Faqat rasm yuboring.';continue;}
+      try{const encoded=await asJpeg(file);if(!photos.includes(encoded))photos.push(encoded);else issue='Bir xil rasm takrorlanmadi.';}
+      catch(e){issue=e.message==='The source image cannot be decoded.'?'Rasm formati ochilmadi. JPG/PNG qilib yuboring.':e.message;}
+    }renderPhotos(issue);
+  }).catch(()=>photoStatus('Rasmni yuklab bo‘lmadi.'));
+}
+$('pickphotos').onclick=()=>$('images').click();
+$('images').onchange=e=>{addPhotos(e.target.files);e.target.value='';};
+$('pastephotos').onclick=async()=>{
+  if(saving)return;
+  try{if(!navigator.clipboard?.read)throw Error();const items=await navigator.clipboard.read();const files=[];for(const item of items){const type=item.types.find(t=>t.startsWith('image/'));if(type)files.push(await item.getType(type));}
+    if(files.length)addPhotos(files);else photoStatus('Buferda rasm yo‘q. Rasmni nusxalab Ctrl+V bosing.');
+  }catch{$('dropzone').focus();photoStatus('Rasmni nusxalab Ctrl+V bosing yoki rasm tanlang.');}
+};
+document.addEventListener('paste',e=>{
+  if($('panel').hidden||$('add').hidden||saving)return;
+  const files=Array.from(e.clipboardData?.items||[]).filter(i=>i.kind==='file'&&i.type.startsWith('image/')).map(i=>i.getAsFile()).filter(Boolean);
+  if(!files.length)return;e.preventDefault();addPhotos(files);
+});
+const zone=$('dropzone');
+zone.addEventListener('dragover',e=>{e.preventDefault();zone.classList.add('drag');});
+zone.addEventListener('dragleave',()=>zone.classList.remove('drag'));
+zone.addEventListener('drop',e=>{e.preventDefault();zone.classList.remove('drag');addPhotos(e.dataTransfer.files);});
+$('form').onsubmit=async e=>{e.preventDefault();if(saving)return;saving=true;$('save').disabled=true;try{
+  await imageWork;renderPhotos();if(!photos.length)throw Error('1–10 ta rasm yuklang.');
+  const images=photos.map(data=>data.split(',')[1]);const p=await request('/create',{...body(),images,queue:$('queue').checked,nonce});
+  $('result').textContent='Saqlandi: #'+p.id;$('form').reset();photos.length=0;nonce=crypto.randomUUID();await refresh();
+}catch(e){$('result').textContent=e.message;}finally{saving=false;$('save').disabled=false;renderPhotos();}};
 app?.ready();refresh().catch(e=>$('status').textContent='Bu panelni Telegram botdagi admin tugmasidan oching. '+e.message);
