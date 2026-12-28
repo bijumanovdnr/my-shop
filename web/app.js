@@ -260,6 +260,7 @@ async function getProfile() {
   } catch { return null; }
 }
 const statusText={yangi:"Ko‘rib chiqilmoqda",qabul:"Tasdiqlandi",yolda:"Yo‘lda",tayyor:"Olib ketishga tayyor",yetkazildi:"Yetkazildi",bekor:"Bekor qilindi"};
+let profileMode="active";
 function renderProfile(data){
   const node=by("profile-body");
   if(!data){
@@ -271,33 +272,72 @@ function renderProfile(data){
   const name=make("div",undefined,"profile-name");
   name.append(make("p","DON WEAR · Shaxsiy kabinet","profile-kicker"),make("h3",data.user.name),make("p",data.user.username?"@"+data.user.username:"Telegram a’zosi","muted"));
   head.append(avatar,name);hero.append(head,make("span","✓ Telegram orqali tasdiqlangan","profile-verified"));
-  const counts=data.summary||{total:data.orders.length,active:data.orders.filter(o=>!["yetkazildi","bekor"].includes(o.status)).length,delivered:data.points};
+  const finished=o=>["yetkazildi","bekor"].includes(o.status);
+  const counts=data.summary||{total:data.orders.length,active:data.orders.filter(o=>!finished(o)).length,delivered:data.points};
   const metrics=make("div",undefined,"profile-metrics");
-  for(const [v,l] of [[counts.total,"Buyurtma"],[counts.active,"Jarayonda"],[data.coin_balance||0,"DON COIN"]]){
-    const m=make("div",undefined,"profile-metric");m.append(make("strong",v),make("span",l));metrics.append(m);
-  }
   const actions=make("section",undefined,"profile-actions");
   actions.append(button("♡ Sevimlilar · "+favorites.size,"quiet",()=>turn(2)),button("Savat · "+cart.reduce((n,x)=>n+x.qty,0),"quiet",()=>turn(3)),button("O‘lcham qo‘llanmasi","quiet",()=>open("size-dialog")));
-  const tabs=make("div",undefined,"profile-tabs"), list=make("div",undefined,"profile-orders");
-  const draw=(active)=>{
-    for(const b of tabs.children)b.setAttribute("aria-pressed",String(b.dataset.active===String(active)));
-    const orders=data.orders.filter(o=>active?!["yetkazildi","bekor"].includes(o.status):["yetkazildi","bekor"].includes(o.status));
-    list.replaceChildren();
-    if(!orders.length){const empty=make("div",undefined,"profile-empty");empty.append(make("strong",active?"Hozir faol buyurtmangiz yo‘q":"Buyurtmalar tarixi bo‘sh"),make("p",active?"Yoqtirgan libosingizni katalogdan tanlang.":"Yakunlangan buyurtmalar shu yerda ko‘rinadi.","muted"));if(active)empty.append(button("Katalogga o‘tish","primary",()=>turn(1)));list.append(empty);}
-    for(const o of orders){
-      const row=make("article",undefined,"order-card"), top=make("div",undefined,"profile-order-top");
-      top.append(make("span","#"+o.id,"muted"),make("span",statusText[o.status]||"Holat tekshirilmoqda","order-status"));
-      row.append(top,make("strong",o.title),make("p",o.size+" / "+o.color+" × "+o.quantity,"muted"),make("p",money(o.price*o.quantity),"profile-order-price"));
-      row.append(make("p","To‘lov: "+({pending:"Kutilmoqda",partial:"Avans to‘landi",paid:"To‘landi",refunded:"Qaytarildi"}[o.payment]||"Kutilmoqda"),"muted"));
-      const step=["yangi","qabul","yolda","tayyor","yetkazildi"].indexOf(o.status);
-      if(step>=0){const progress=make("div",undefined,"profile-progress");progress.setAttribute("aria-label",statusText[o.status]);for(let i=0;i<5;i++)progress.append(make("span",undefined,i<=step?"reached":""));row.append(progress);}
-      list.append(row);
+  const section=make("section",undefined,"profile-section");
+  section.id="profile-detail";
+  const title=make("h3","Buyurtmalarim"), tabs=make("div",undefined,"profile-tabs"), list=make("div",undefined,"profile-orders");
+  const coin=make("div",undefined,"profile-coin");
+  const coinAmount=v=>String(v||0).replace(/\B(?=(\d{3})+(?!\d))/g," ")+" DON COIN";
+  coin.append(make("p","Mavjud balans","muted"),make("strong",coinAmount(data.coin_balance),"coin-total"),make("p","1 DON COIN = 1 so‘mlik chegirma.","muted"));
+  if(data.coin_summary){
+    const breakdown=make("div",undefined,"coin-breakdown");
+    for(const [label,amount] of [["Hisoblangan bonus",data.coin_summary.earned],["Chegirmaga ajratilgan",data.coin_summary.used]]){
+      const item=make("div");item.append(make("span",label,"muted"),make("strong",coinAmount(amount)));breakdown.append(item);
     }
+    coin.append(breakdown);
+  }
+  coin.append(make("p","Bonus faqat to‘langan, yetkazilgan va tannarxi tasdiqlangan xariddan hisoblanadi. Chegirma keyingi buyurtmada, to‘lov rejasi tuzilishidan oldin ishlatiladi.","profile-note"));
+  const botLink=(label,query,cls)=>{
+    if(!/^[A-Za-z0-9_]{5,32}$/.test(config.bot??""))return;
+    const a=make("a",label,cls);a.href="https://t.me/"+config.bot+"?start="+query;
+    a.onclick=e=>{if(tg?.initData && tg.openTelegramLink){try{tg.openTelegramLink(a.href);e.preventDefault();}catch{}}};coin.append(a);
   };
-  for(const [label,active] of [["Jarayonda",true],["Tarix",false]]){const b=button(label,"quiet",()=>draw(active));b.dataset.active=String(active);tabs.append(b);}
-  const note=make("p",data.points_note,"profile-note");
-  node.replaceChildren(hero,metrics,actions,make("h3","Buyurtmalarim"),tabs,list,note);
-  draw(true);
+  if(data.coin_balance>0)botLink("Bonus ishlatish","orders","primary");
+  botLink("Botda bonuslarim","bonus",data.coin_balance>0?"quiet":"primary");
+  const buttons=[];
+  const draw=(mode,scroll=false)=>{
+    profileMode=mode;
+    for(const b of buttons)b.setAttribute("aria-pressed",String(b.dataset.mode===mode));
+    for(const b of tabs.children)b.setAttribute("aria-pressed",String(b.dataset.mode===mode));
+    const showCoin=mode==="coin";
+    title.textContent=showCoin?"DON COIN":"Buyurtmalarim";
+    tabs.hidden=showCoin;list.hidden=showCoin;coin.hidden=!showCoin;
+    if(!showCoin){
+      const orders=data.orders.filter(o=>mode==="all"||(mode==="active"?!finished(o):finished(o)));
+      list.replaceChildren();
+      if(!orders.length){
+        const empty=make("div",undefined,"profile-empty");
+        const message=mode==="active"?"Hozir faol buyurtmangiz yo‘q":mode==="history"?"Buyurtmalar tarixi bo‘sh":"Hali buyurtmangiz yo‘q";
+        empty.append(make("strong",message),make("p",mode==="history"?"Yakunlangan yoki bekor qilingan buyurtmalar shu yerda ko‘rinadi.":"Yoqtirgan libosingizni katalogdan tanlang.","muted"));
+        if(mode!=="history")empty.append(button("Katalogga o‘tish","primary",()=>turn(1)));list.append(empty);
+      }
+      for(const o of orders){
+        const row=make("article",undefined,"order-card"), top=make("div",undefined,"profile-order-top");
+        top.append(make("span","#"+o.id,"muted"),make("span",statusText[o.status]||"Holat tekshirilmoqda","order-status"));
+        row.append(top,make("strong",o.title),make("p",o.size+" / "+o.color+" × "+o.quantity,"muted"),make("p",money(o.price*o.quantity),"profile-order-price"));
+        row.append(make("p","To‘lov: "+({pending:"Kutilmoqda",partial:"Avans to‘landi",paid:"To‘landi",refunded:"Qaytarildi"}[o.payment]||"Kutilmoqda"),"muted"));
+        const step=["yangi","qabul","yolda","tayyor","yetkazildi"].indexOf(o.status);
+        if(step>=0){const progress=make("div",undefined,"profile-progress");progress.setAttribute("aria-label",statusText[o.status]);for(let i=0;i<5;i++)progress.append(make("span",undefined,i<=step?"reached":""));row.append(progress);}
+        list.append(row);
+      }
+      if(counts.total>data.orders.length)list.append(make("p","Oxirgi "+data.orders.length+" ta buyurtma ko‘rsatilgan.","profile-note"));
+    }
+    if(scroll)section.scrollIntoView({block:"start",behavior:"smooth"});
+  };
+  for(const [v,l,mode] of [[counts.total,"Buyurtma","all"],[counts.active,"Jarayonda","active"],[data.coin_balance||0,"DON COIN","coin"]]){
+    const m=button("","profile-metric",()=>draw(mode,true));
+    m.append(make("strong",v),make("span",l));m.dataset.mode=mode;m.setAttribute("aria-controls","profile-detail");metrics.append(m);buttons.push(m);
+  }
+  for(const [label,mode] of [["Barchasi","all"],["Jarayonda","active"],["Tarix","history"]]){
+    const b=button(label,"quiet",()=>draw(mode));b.dataset.mode=mode;tabs.append(b);
+  }
+  section.append(title,tabs,list,coin);
+  node.replaceChildren(hero,metrics,actions,section);
+  draw(profileMode);
 }
 let opening=false;
 async function profileView(){

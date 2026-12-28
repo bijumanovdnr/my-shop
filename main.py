@@ -1093,7 +1093,7 @@ class Shop:
             return
         if cmd in ("/start", "/shop", "/catalog", "/myorders"):
             self.clear_legacy_keyboard(uid)
-        if cmd == "/bonus": return loyalty.customer(self,uid)
+        if cmd == "/bonus" or cmd == "/start" and arg.strip()=="bonus": return loyalty.customer(self,uid)
         if cmd == "/start" and arg.startswith("ref_"):
             loyalty.attribute(self,uid,arg.strip())
             return self.welcome(uid,user.get("first_name",""))
@@ -1156,12 +1156,12 @@ class Shop:
         if cmd == "/start" and re.fullmatch(r"p_[0-9]{1,18}", arg):
             p = self.product(int(arg[2:]))
             return self.card(uid, p) if p else self.send(uid, "Bu mahsulot hozir mavjud emas. /catalog")
-        if cmd in ("/start", "/catalog"):
-            return self.catalog(uid)
-        if cmd == "/myorders":
+        if cmd == "/myorders" or cmd == "/start" and arg.strip()=="orders":
             if self.trial and not self.relay and uid != self.admin:
                 return self.send(uid, "Haqiqiy buyurtmalar hali ochilmagan.")
             return self.orders(uid)
+        if cmd in ("/start", "/catalog"):
+            return self.catalog(uid)
         if uid == self.admin:
             return self.admin_command(cmd, arg.strip(), msg, update["update_id"])
 

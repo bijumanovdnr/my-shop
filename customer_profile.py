@@ -38,8 +38,9 @@ def profile(db,user):
     rows=db.execute("SELECT id,title,price,size,color,quantity,status,payment FROM orders WHERE uid=? ORDER BY id DESC LIMIT 50",(uid,)).fetchall()
     counts=db.execute("SELECT COUNT(*) AS total, SUM(CASE WHEN status='yetkazildi' THEN 1 ELSE 0 END) AS done, SUM(CASE WHEN status NOT IN ('yetkazildi','bekor') THEN 1 ELSE 0 END) AS active FROM orders WHERE uid=?",(uid,)).fetchone()
     count=counts['done'] or 0
+    coins=db.execute("SELECT COALESCE(SUM(amount),0) AS balance, COALESCE(SUM(CASE WHEN kind<>'redeem' THEN amount ELSE 0 END),0) AS earned, COALESCE(SUM(CASE WHEN kind='redeem' THEN -amount ELSE 0 END),0) AS used FROM coin_ledger WHERE uid=?",(uid,)).fetchone()
     return {'user':user,'orders':[{'id':str(r['id']),'title':r['title'],'price':r['price'],'size':r['size'],'color':r['color'],'quantity':r['quantity'],'status':r['status'],'payment':r['payment']} for r in rows],
-            'summary':{'total':int(counts['total']),'active':int(counts['active'] or 0),'delivered':int(count)},'points':int(count),'coin_balance':max(0,loyalty.balance(db,uid)),'points_note':'DON COIN: 1 coin = 1 so‘mlik chegirma. Bonus haqiqiy foydadan; ishlatish uchun botdagi Buyurtmalarim bo‘limiga o‘ting.'}
+            'summary':{'total':int(counts['total']),'active':int(counts['active'] or 0),'delivered':int(count)},'points':int(count),'coin_balance':max(0,int(coins['balance'])),'coin_summary':{'earned':int(coins['earned']),'used':int(coins['used'])},'points_note':'DON COIN: 1 coin = 1 so‘mlik chegirma. Bonus haqiqiy foydadan; ishlatish uchun botdagi Buyurtmalarim bo‘limiga o‘ting.'}
 
 def day_start(now=None):
     day=datetime.fromtimestamp(now if now is not None else time.time(),TZ)

@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 from urllib.request import Request,urlopen
 from urllib.error import HTTPError
 import customer_profile
+import loyalty
 from catalog_web import make_http
 from main import Shop
 from test_main import FakeTelegram
@@ -36,6 +37,8 @@ class ProfileTest(unittest.TestCase):
             with db:
                 for uid in (42,43):
                     db.execute("INSERT INTO orders(uid,product,title,price,size,color,nonce,status,created,completed) VALUES(?,?,?,?,?,?,?,?,?,?)",(uid,uid,f'PRIVATE {uid}',100000,'M','Qora',uid,'yetkazildi',int(time.time()),int(time.time())))
+                    loyalty.ledger(db,uid,uid,'purchase',uid*100)
+                    loyalty.ledger(db,uid,uid,'redeem',-100)
             server=make_http(path,port=0,bot_token=TOKEN)
             thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
             url=f'http://127.0.0.1:{server.server_address[1]}'
@@ -48,6 +51,8 @@ class ProfileTest(unittest.TestCase):
                     self.assertEqual(obj['user']['id'],str(uid))
                     self.assertEqual([o['title'] for o in obj['orders']],[f'PRIVATE {uid}'])
                     self.assertEqual(obj['points'],1)
+                    self.assertEqual(obj['coin_balance'],uid*100-100)
+                    self.assertEqual(obj['coin_summary'],{'earned':uid*100,'used':100})
                 for auth in ('','tma '+signed(42).replace('User+42','User+43'),'tma '+signed(42,int(time.time())-3601)):
                     with self.assertRaises(HTTPError) as exc:urlopen(Request(url+'/api/me',headers={'Authorization':auth}))
                     self.assertEqual(exc.exception.code,401)

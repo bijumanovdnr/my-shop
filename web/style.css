@@ -110,3 +110,8 @@ dialog[open]{animation:bloom .2s ease-out}.favorite[aria-pressed=true]{animation
 @media(max-width:660px){.hero{display:flex;flex-direction:column;align-items:stretch;min-height:0;background:#201d19}
 .season-cover{position:static;object-fit:contain;aspect-ratio:836/470;height:auto;width:100%;z-index:0}
 .hero:before{display:none}.hero-copy{max-width:none;padding:16px 18px 20px}.hero h1{font-size:clamp(30px,9vw,45px)}.hero a{margin-top:12px}}
+
+.profile-metric{width:100%;min-width:0;cursor:pointer;transition:border-color .15s,background .15s}
+.profile-metric[aria-pressed=true]{border-color:var(--gold);background:#31291d}.profile-metric:hover{border-color:var(--gold)}
+.profile-metric strong{overflow-wrap:anywhere;line-height:1.2}.profile-section{display:grid;gap:10px;scroll-margin-top:84px}.profile-section h3{margin:5px 0 0}.profile-tabs button{min-width:0;padding:7px 5px;font-size:13px}
+.profile-coin{display:grid;gap:12px;padding:16px;border:1px solid var(--edge);border-radius:14px;background:#211f1c}.profile-coin p{margin:0}.coin-total{color:var(--gold);font-size:26px;overflow-wrap:anywhere}.coin-breakdown{display:grid;gap:8px}.coin-breakdown>div{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.coin-breakdown span{font-size:13px}.profile-coin a{display:block;text-align:center}

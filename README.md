@@ -111,6 +111,10 @@ Buyurtmalar → buyurtma → Xarid oldi jami xarajat: haqiqiy checkout, yuqori t
 
 ## DON COIN, qisman to‘lov, otzivlar va SMM (2026-12)
 
+- Mini App shaxsiy kabinetida Buyurtma, Jarayonda va DON COIN kataklari
+  bosiladi. Buyurtmalar oxirgi 50 ta yozuvdan filtrlanadi; bonus oynasi
+  haqiqiy ledger balansini ko‘rsatadi va botdagi buyurtmaga bonus qo‘llashga
+  o‘tish imkonini beradi.
 - Mijoz menyusida **Bonuslarim** va ulanish tekshirilgach **Mijozlar fikri** chiqadi.
   Bonuslar haqiqatan topshirilgan, to‘liq to‘langan, tannarxi kiritilgan savdodan
   hisoblanadi (jami ko‘pi bilan haqiqiy foydaning 10%). Xarid uchun 1% gacha,

@@ -123,6 +123,46 @@ class LoyaltyTest(unittest.TestCase):
         self.msg(4,f"/cancel {oid}")
         self.assertEqual(loyalty.balance(self.db,4),5500)
 
+    def test_profile_coin_flow_and_no_double_spend(self):
+        import customer_profile
+        earned=self.order(status="yetkazildi",payment="paid",cost=200000)
+        loyalty.settle(self.app,earned)
+        loyalty.settle(self.app,earned)
+        def check(balance,earned,used):
+            p=customer_profile.profile(self.db,{"id":"4"})
+            self.assertEqual(p["coin_balance"],balance)
+            self.assertEqual(p["coin_summary"],{"earned":earned,"used":used})
+        check(2500,2500,0)
+        self.msg(4,"/start bonus")
+        self.assertIn("2,500 coin",self.api.actions[-1][1]["text"])
+        b,c=self.order(),self.order()
+        self.msg(4,"/start orders")
+        self.assertIn(f"coinuse:{b}",str(self.api.actions[-1][1]))
+        self.click(5,f"coinuse:{b}")
+        self.assertFalse(self.app.setting(f"coin:request:{b}"))
+        for oid in (b,c):
+            self.click(4,f"coinuse:{oid}")
+        self.click(1,"manage:52")
+        for oid,discount in ((b,2500),(c,0)):
+            self.click(1,f"finplan:{oid}")
+            self.msg(1,"180000")
+            self.click(1,f"finok:{oid}")
+            self.click(1,f"finok:{oid}")
+            self.assertEqual(loyalty.plan(self.app,oid)["discount"],discount)
+            check(0,2500,2500)
+        self.click(1,f"apayok:{b}:3")
+        self.assertEqual(self.get(b)["payment"],"partial")
+        check(0,2500,2500)
+        self.click(1,f"apayok:{b}:2")
+        self.assertEqual(self.get(b)["payment"],"refunded")
+        check(2500,2500,0)
+        self.click(1,f"apayok:{earned}:2")
+        check(0,0,0)
+        other=customer_profile.profile(self.db,{"id":"5"})
+        self.assertEqual(other["coin_balance"],0)
+        self.assertEqual(other["coin_summary"],{"earned":0,"used":0})
+        self.assertEqual(other["orders"],[])
+
     def test_smm_approval_and_no_repeat(self):
         self.click(4,"smm:1")
         self.assertFalse(self.app.setting("smm:draft"))
