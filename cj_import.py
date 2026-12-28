@@ -1048,7 +1048,7 @@ def admin_command(shop, cmd, arg, source):
                 ident=cur.fetchone()["id"]
                 shop.db.execute("INSERT INTO settings VALUES(?,?)",(key,str(ident)))
                 shop.db.execute("INSERT INTO settings VALUES(?,?)",("cj:product:"+str(ident),json.dumps({"pid":pid,"vid":vid,"supplier":variant,"name":data["title"],"sku":data.get("sku",""),"exchange":fx,"cargo":cargo,"domestic":freight["usd"],"margin":margin,"shipping":{vid:freight}})))
-            return shop.send(shop.admin,f"Mahsulot #{ident} katalogga qo‘shildi: {shop.money(price)}. Kanal: "+("navbatda" if post=="queued" else "o‘chiq")+".")
+            return shop.send(shop.admin,f"Mahsulot #{ident} katalogga qo‘shildi: {shop.money(price)}. Kanal: "+("navbatda" if post=="queued" else "o‘chiq")+".",reply_markup=shop.post_product_keys(ident),screen=True)
     except CJError as exc:
         return shop.send(shop.admin,str(exc))
 
