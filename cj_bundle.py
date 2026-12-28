@@ -142,5 +142,5 @@ def approve(shop,ident,source,client):
         put(shop,'sale:'+str(pid),total)
         put(shop,'cj:bundle:'+str(pid),json.dumps({'single_total':total,'component_ids':ids,'items':q['items'],'price':discount,'discount':5},ensure_ascii=False))
         shop.db.execute('DELETE FROM settings WHERE key=?',('cj:approval:'+str(ident),))
-    return shop.send(shop.admin,'✅ To‘plam #'+str(pid)+' va tarkibidagi alohida mahsulot saqlandi. Kanal navbati: /posts')
+    return shop.send(shop.admin,'✅ To‘plam #'+str(pid)+' va tarkibidagi alohida mahsulot saqlandi. Kanal navbati: /posts',reply_markup=shop.post_product_keys(pid),screen=True)
 
