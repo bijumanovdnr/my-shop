@@ -498,6 +498,74 @@ class ShopTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT post FROM products").fetchone()[0], "check")
         self.assertEqual(self.channel_posts(), [])
 
+    def test_manual_channel_publish_from_save_and_menu_without_autopost(self):
+        self.add(photo=True)
+        self.assertIn("apostnow:1", str(self.api.actions[-1][1]))
+        self.click(1, "manage:28")
+        self.assertIn("apostlist:0", str(self.api.actions[-1][1]))
+        self.click(1, "apostlist:0")
+        self.assertIn("aprod:1", str(self.api.actions[-1][1]))
+        self.click(1, "aprod:1")
+        self.assertIn("apostnow:1", str(self.api.actions[-1][1]))
+        self.click(4, "apostnow:1")
+        self.assertFalse(self.channel_posts())
+        self.click(1, "apostnow:1")
+        self.assertIn("kanalga chiqarildi", self.api.actions[-1][1]["text"])
+        self.assertEqual(self.app.product(1)["post"], "sent")
+        self.assertTrue(self.app.product(1)["post_id"])
+        self.assertNotEqual(self.app.setting("autopost"), "on")
+        self.click(1, "apostnow:1")
+        self.assertEqual(len(self.channel_posts()), 1)
+        self.click(1, "apostlist:0")
+        self.assertNotIn("aprod:1", str(self.api.actions[-1][1]))
+
+    def test_manual_send_preserves_automatic_schedule_no_duplicate(self):
+        self.msg(1, "/autopost on")
+        self.add()
+        self.add()
+        self.assertIn("kanalga chiqarildi", self.app.publish_now(1, POST_NOON-20))
+        self.app.publish_one(POST_NOON)
+        self.app.publish_one(POST_NOON+1)
+        self.assertEqual(len(self.channel_posts()), 2)
+        self.assertEqual([x["post"] for x in self.db.execute("SELECT post FROM products ORDER BY id")], ["sent","sent"])
+        self.assertNotEqual(self.app.product(1)["post_id"],self.app.product(2)["post_id"])
+
+    def test_manual_publish_retries_and_uncertainty(self):
+        self.add()
+        self.api.fail = TelegramError(429, 90)
+        self.assertIn("chekladi", self.app.publish_now(1, POST_NOON))
+        self.assertEqual(self.app.product(1)["post"], "off")
+        self.assertIn("kutishni", self.app.publish_now(1, POST_NOON+89))
+        self.assertEqual(len(self.channel_posts()), 1)
+        self.api.fail = TelegramError()
+        self.assertIn("tasdiqlanmadi", self.app.publish_now(1, POST_NOON+90))
+        self.assertEqual(self.app.product(1)["post"], "check")
+        self.api.fail = None
+        self.app.publish_now(1, POST_NOON+91)
+        self.assertEqual(len(self.channel_posts()), 2)
+        self.msg(1, "/retry 1")
+        self.assertEqual(self.app.product(1)["post"],"off")
+        self.assertNotEqual(self.app.setting("autopost"),"on")
+        self.app.publish_now(1, POST_NOON+92)
+        self.assertEqual(len(self.channel_posts()), 3)
+        self.assertEqual(self.app.product(1)["post"],"sent")
+
+    def test_manual_post_denies_unavailable_channel_or_product(self):
+        self.add()
+        self.app.trial = True
+        self.assertIn("Sinov", self.app.publish_now(1))
+        self.app.trial = False
+        self.api.can_post = False
+        self.assertIn("tekshirilmadi", self.app.publish_now(1))
+        self.api.can_post = True
+        self.app.set_setting("channel_id","-1005555")
+        self.assertIn("tekshirilmadi", self.app.publish_now(1))
+        self.app.set_setting("channel_id","-1004444")
+        with self.db:
+            self.db.execute("UPDATE products SET paused=1 WHERE id=1")
+        self.assertIn("faol emas", self.app.publish_now(1))
+        self.assertFalse(self.channel_posts())
+
     def test_product_hidden_before_confirmation(self):
         self.add()
         n = self.click(4, "buy:1")
