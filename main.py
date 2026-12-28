@@ -538,6 +538,15 @@ class Shop:
             if num == 54: return loyalty.smm_post(self)
             if num == 43: return admin_ui.wizard_start(self,update["update_id"])
             if num == 56: return admin_ui.wizard_start(self,update["update_id"],calculated=True)
+            if num in (65,66):
+                import daily_look
+                return (daily_look.prompt if num==65 else daily_look.confirm)(self,int(time.time()))
+            if num == 59:
+                import supplier_modes
+                return self.send(uid,"Mahsulot manbasini tanlang. CJ havolasi avtomatik import; qolganlari qo‘lda.",reply_markup=self.keys(*((self.button(name,f"manage:{60+i}"),) for i,name in enumerate(supplier_modes.SOURCES)),(self.button("‹ Orqaga","manage:24"),)))
+            if 60<=num<=64:
+                import supplier_modes
+                return admin_ui.wizard_start(self,update["update_id"],calculated=True,provider=supplier_modes.SOURCES[num-60])
             if num == 44: return cj_import.request_refresh(self)
             if num == 45:
                 import cj_watch
@@ -988,10 +997,17 @@ class Shop:
             return self.admin_command("/reply",str(target)+" "+body,msg,update["update_id"])
         if uid == self.admin and msg.get("text"):
             cj_pid=cj_import.link_pid(body)
-            if cj_pid:
+            if cj_pid and (not self.add_wizard or self.add_wizard.get("provider") in (None,"CJdropshipping")):
                 self.panel_step=None
                 import cj_approval
                 return cj_approval.start_manual(self,cj_pid)
+        if uid==self.admin and msg.get("text") and not self.panel_step and not self.add_wizard:
+            import supplier_modes
+            url=supplier_modes.link(body)
+            provider=supplier_modes.identify(url)
+            if url and provider in (supplier_modes.SOURCES[1],supplier_modes.SOURCES[2],supplier_modes.SOURCES[3]):
+                admin_ui.wizard_start(self,update["update_id"],calculated=True,provider=provider)
+                return admin_ui.wizard_input(self,update["update_id"],url,msg)
         if uid == self.admin and self.panel_step:
             step, self.panel_step = self.panel_step, None
             if not body.startswith("/"):
@@ -1148,8 +1164,23 @@ class Shop:
         slot = channel_post_slot(now)
         if not slot or self.setting(slot):
             return
-        row = self.db.execute("SELECT * FROM products WHERE active=1 AND paused=0 AND post='queued' AND post_at<=? "
-                              "ORDER BY id LIMIT 1", (now,)).fetchone()
+        import daily_look
+        plan=daily_look.selected(self,now)
+        if plan:
+            ids,hour=plan
+            if hour==20:
+                cid=self.setting("channel_id")
+                if not re.fullmatch(r"-[0-9]{1,20}",cid): return
+                if not all(self.product(i) and self.product(i)["post"]=="sent" for i in ids): return
+                with self.db:
+                    if self.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",(slot,"look")).rowcount!=1:return
+                try: daily_look.post(self,ids,int(cid))
+                except TelegramError: self.best_effort(self.admin,"LOOK posti tasdiqlanmadi; kanalni tekshiring.")
+                return
+            row=self.db.execute("SELECT * FROM products WHERE id=? AND active=1 AND paused=0 AND post='queued' AND post_at<=?",(ids[0 if hour==12 else 1],now)).fetchone()
+        else:
+            row = self.db.execute("SELECT * FROM products WHERE active=1 AND paused=0 AND post='queued' AND post_at<=? "
+                                  "ORDER BY id LIMIT 1", (now,)).fetchone()
         if not row:
             return
         # A numeric channel pinned when the owner enabled posting prevents username reassignment.
@@ -1262,7 +1293,7 @@ def main():
         if port:
             host = "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1"
             public_channel = channel if channel.startswith("@") else None
-            server = make_http(path, host, int(port), me["username"], public_channel, api, trial=trial, database_url=url, bot_token=token, inbox=inbox)
+            server = make_http(path, host, int(port), me["username"], public_channel, api, trial=trial, database_url=url, bot_token=token, inbox=inbox, admin_id=int(admin))
             threading.Thread(target=server.serve_forever, daemon=True).start()
             LOG.info("Storefront listening on %s:%s.", host, port)
         shop.relay = bool(url) or trial and os.environ.get("DONWEAR_RELAY") == "1"
