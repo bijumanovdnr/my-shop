@@ -452,6 +452,43 @@ def eprolo_lookup(shop,key):
     return matches[0] if len(matches)==1 else None
 
 
+# Official CBU archive, effective 26 December 2026, verified externally.
+# A time-bounded emergency reference, never represented as today's live rate.
+EPROLO_FX_REFERENCE={"at":1798225200,"USD":"12186.46","CNY":"1824.07","date":"26.12.2026"}
+
+
+def eprolo_cost_quote(shop,body,name):
+    """Avoid blocking an otherwise ready USD quote on the official FX outage."""
+    parts=body.replace(",",".").split()
+    if len(parts)!=3 or parts[0].upper() in ("USD","CNY"):
+        return supplier_modes.manual(shop,"EPROLO",body,name)
+    cost,shipping,grams=map(cj_import.number,parts)
+    try:
+        rates=currency_rates(shop)
+        note=""
+    except Exception:
+        # Last successful cached reference is usable for a bounded four-day
+        # window only, including weekends. Do not overwrite it or extend its age.
+        now=int(time.time())
+        try: cached=json.loads(shop.setting("manual:rates","{}"))
+        except (ValueError,TypeError): cached={}
+        rates=None
+        for candidate in (cached,EPROLO_FX_REFERENCE):
+            try:
+                if 0<=now-int(candidate["at"])<4*86400 and 1000<cj_import.number(candidate["USD"])<100000 and 100<cj_import.number(candidate["CNY"])<100000:
+                    rates=candidate
+                    break
+            except (KeyError,ValueError,TypeError,cj_import.CJError): continue
+        if not rates:
+            raise cj_import.CJError("Kurs olinmadi va zaxira eskirgan. Yangilangan kursni kiriting.") from None
+        from datetime import datetime,timezone,timedelta
+        date=rates.get("date") or datetime.fromtimestamp(int(rates["at"]),timezone(timedelta(hours=5))).strftime("%d.%m.%Y")
+        note=f"CBU hozir javob bermadi; {date} sanasidagi zaxira kursi: 1 USD = {rates['USD']} so‘m. Narx taxminiy; xariddan oldin kursni tekshiring."
+    q=manual_quote(shop,f"USD {cost} {shipping} {grams} {rates['CNY']} {rates['USD']}")
+    q.update(quick_source="EPROLO",weight_estimated=False,shipping_estimated=False,fx_note=note)
+    return q
+
+
 def eprolo_link_start(shop, url):
     w=shop.add_wizard
     key=eprolo_key(url)
@@ -474,7 +511,7 @@ def eprolo_link_start(shop, url):
     # Observed product weight; reserve for uncertain packed weight and local freight.
     domestic=shop.setting("supplier:eprolo:domestic","5")
     try:
-        q=supplier_modes.manual(shop,"EPROLO",f"{data['cost']} {domestic} {data['grams']}",data["name"])
+        q=eprolo_cost_quote(shop,f"{data['cost']} {domestic} {data['grams']}",data["name"])
     except cj_import.CJError as err:
         w.update(stage="ep_compact")
         return shop.send(shop.admin,str(err)+"\nTarifni tekshirib, havolani qayta yuboring.",reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
@@ -548,7 +585,7 @@ def wizard_input(shop, nonce, body, msg):
         if any(not 1<=len(vs)<=10 or len({v.casefold() for v in vs})!=len(vs) or any(not 1<=len(v)<=20 for v in vs) for vs in (sizes,colors)):
             return prompt("O‘lcham va ranglarni vergul bilan, takrorlamasdan yozing.")
         try:
-            q=supplier_modes.manual(shop,"EPROLO",f"{cost} {shipping} {grams}",name)
+            q=eprolo_cost_quote(shop,f"{cost} {shipping} {grams}",name)
         except cj_import.CJError as err: return prompt(str(err))
         w.update(name=name,price=str(q["sale"]),quote=q,sizes=",".join(sizes),colors=",".join(colors),category=supplier_modes.category(name),stage="photo",photos=[])
         return wizard_photo_prompt(shop)
@@ -578,7 +615,9 @@ def wizard_input(shop, nonce, body, msg):
             return prompt("Narx hisoblash: valyuta, mahsulot narxi, Xitoy ichki yetkazish narxi, qadoqlangan vazn (gramm).\nMasalan: CNY 35 0 500\nUSD ham mumkin. 0 faqat ichki yetkazish haqiqatan bepul bo‘lsa. Kartadan konvertatsiya taxmini 2%; o‘zgartirish: FEE=0 yoki FEE=3. Brend/seriya uchun haqiqiy tarifni CARGO=13 yoki CARGO=11.5 qilib yozing. Skrinshotga qiymatlarni izoh qilib yuborish ham mumkin.")
         return prompt("2/6 · Sotuv narxini so‘mda yozing. Masalan: 250000")
     if stage in ("cost","cost_edit"):
-        try: q=supplier_modes.manual(shop,w.get("provider",supplier_modes.identify(w["supplier"]) if supplier_modes.identify(w["supplier"])!=supplier_modes.SOURCES[4] else supplier_modes.SOURCES[0]),body,w["name"])
+        try:
+            provider=w.get("provider",supplier_modes.identify(w["supplier"]) if supplier_modes.identify(w["supplier"])!=supplier_modes.SOURCES[4] else supplier_modes.SOURCES[0])
+            q=eprolo_cost_quote(shop,body,w["name"]) if provider=="EPROLO" else supplier_modes.manual(shop,provider,body,w["name"])
         except cj_import.CJError as err: return prompt(str(err))
         w.update(price=str(q["sale"]),quote=q,stage="sizes")
         if stage=="cost_edit": return wizard_review(shop)
@@ -731,6 +770,8 @@ def wizard_review(shop):
         source_cost=(f"Asl narx: {q['cost']} CNY · ichki yetkazish 0 · xizmat 2 yuan · {q['grams']} g "+("(taxminiy)" if q['weight_estimated'] else "(kiritilgan)")) if q.get('pdd_quick') else f"Asl narx: {q['cost']} {q['currency']} · ichki yetkazish: {q['shipping']} · {q['grams']} g"
         details+="\n"+supplier_modes.assumptions(q)
         details+="\nManba (faqat admin): "+w["supplier"]+"\n"+source_cost+f" \nKonvertatsiya: {q.get('fee_percent','0')}% · Kargo: ${q['base_cargo']}/kg\nZaxirali tannarx: {shop.money(q['high'])} · taxminiy foyda: {shop.money(q['profit'])}\nAniq variant, zaxira va yetkazish xariddan oldin qo‘lda tekshiriladi."
+    if w.get("quote",{}).get("fx_note"):
+        details+="\n⚠️ "+w["quote"]["fx_note"]
     if w.get("ep_note"):
         details+="\n⚠️ "+w["ep_note"]+"\nHaqiqiy ichki yetkazish, qadoq va mavjudlik xariddan oldin tekshiriladi."
     channel="\n\nAvtopost yoqilgan: tasdiqlasangiz kanal navbatiga ham qo‘shiladi." if shop.setting("autopost")=="on" else "\n\nFaqat katalogga saqlanadi."
