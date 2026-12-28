@@ -9,6 +9,7 @@ import fulfillment
 import cj_watch
 import payments
 import loyalty
+import supplier_modes
 
 SECTIONS = {
     24: ("🛍 Mahsulotlar", "Mahsulot qo‘shing yoki mavjud mahsulotni tanlab tahrirlang."),
@@ -33,10 +34,11 @@ def menu(shop, section=0):
                            (key("🤖 AI va import", 26), key("💰 Moliya", 27)),
                            (key("📣 Kanal", 28), key("📖 Yordam", 29)),
                            (key("⭐ Otzivlar",47),key("📣 SMM",49)),
+                           *((({"text":"🌐 Sayt admin paneli","web_app":{"url":shop.public_url.rstrip("/")+"/admin"}},),) if shop.public_url else ()),
                            (shop.button("‹ Mijoz menyusi", "menu:0"),)))
     title, desc = SECTIONS[section]
     if section == 24:
-        rows = [(key("🇨🇳 Xitoydan qo‘lda + narx hisoblash", 56),), (key("＋ Tayyor sotuv narxi bilan qo‘shish", 43),), (key("🛍 Mahsulotlarim", 30),)]
+        rows = [(key("＋ Manbadan qo‘shish", 59),), (key("＋ Tayyor sotuv narxi", 43),), (key("🛍 Mahsulotlarim", 30),)]
     elif section == 25:
         rows = [(key("📦 Buyurtmalarni tanlash", 31),)]
     elif section == 26:
@@ -71,7 +73,7 @@ def menu(shop, section=0):
         enabled = shop.setting("autopost") == "on"
         desc += "\n\nAvtomatik post: " + ("yoqilgan" if enabled else "o‘chirilgan")
         desc += "\n📅 Har kuni 12:00, 17:00, 20:00 (Toshkent) · 3 tagacha mahsulot. Qolgani navbatda; o‘tgan vaqtlar birdaniga to‘ldirilmaydi."
-        rows = [(key("📋 E’lonlar holati", 3),),
+        rows = [(key("✨ Kun obrazi (LOOK)",65),),(key("📋 E’lonlar holati", 3),),
                 (key("Avtopostni o‘chirish" if enabled else "Avtopostni yoqish", 40 if enabled else 39),)]
     else:
         desc += "\n\n🛍 Mahsulotlar — narx, chegirma, rasm, yashirish.\n📦 Buyurtmalar — holat va xarajat.\n🤖 AI — tavsiyalar, mavsum, kargo.\n💰 Moliya — ustama va hisobot.\n📣 Kanal — e’lonlar.\n\nHech qanday CJ xaridi yoki avtomatik pul yechilishi bu panel orqali bajarilmaydi."
@@ -325,9 +327,12 @@ def pinduoduo_quote(shop,body,name):
     return q
 
 
-def wizard_start(shop, nonce, calculated=False):
+def wizard_start(shop, nonce, calculated=False, provider=None):
     shop.add_wizard = {"nonce": nonce, "stage": "supplier" if calculated else "name", "calculated":calculated}
     shop.panel_step = ("wizard", nonce)
+    if calculated and provider:
+        shop.add_wizard.update(provider=provider,stage="supplier_link")
+        return shop.send(shop.admin,provider+" · Asl mahsulot havolasini yuboring (bo‘lmasa -).",reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
     if calculated:
         return shop.send(shop.admin,"🇨🇳 Qo‘lda import · Manba\nPlatforma nomi va mahsulot havolasini yozing. Masalan: Pinduoduo | https://...\nHavola bo‘lmasa faqat platforma nomini yozing.",reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
     return shop.send(shop.admin, "🛍 Mahsulot qo‘shish · 1/6\nMahsulot nomini yozing.", reply_markup=shop.keys((shop.button("‹ Bekor qilish","manage:24"),)))
@@ -340,6 +345,10 @@ def wizard_input(shop, nonce, body, msg):
         shop.panel_step=("wizard",nonce) if waiting else None
         return shop.send(shop.admin,text,reply_markup=shop.keys(*rows,(shop.button("‹ Bekor qilish","manage:24"),)))
     stage=w["stage"]
+    if stage=="supplier_link":
+        if body!='-' and not supplier_modes.link(body): return prompt("HTTPS havola yoki - yuboring.")
+        w.update(supplier=w["provider"]+(" | "+supplier_modes.link(body) if body!='-' else ""),stage="name")
+        return prompt("Mahsulot nomini yozing.")
     if stage=="supplier":
         supplier=body.strip()
         if not 2<=len(supplier)<=500 or "\n" in supplier: return prompt("Platforma nomini va ixtiyoriy havolasini bitta qatorda yozing.")
@@ -352,10 +361,12 @@ def wizard_input(shop, nonce, body, msg):
             w["stage"]="cost"
             if is_pinduoduo(w["supplier"]):
                 return prompt(f"🇨🇳 Pinduoduo · Faqat kiyim narxini yuanda yozing. Masalan: 39.8\nTaxminiy qadoqlangan vazn: {pinduoduo_estimated_grams(body)} g. Aniq vazn bo‘lsa: 39.8 700 (gramm).\nIchki yetkazish 0 yuan, xizmat 2 yuan; kargo, zaxira va ustama avtomatik.")
+            special=supplier_modes.prompt(w.get("provider",supplier_modes.identify(w["supplier"]) if supplier_modes.identify(w["supplier"])!=supplier_modes.SOURCES[4] else supplier_modes.SOURCES[0]))
+            if special: return prompt(special)
             return prompt("Narx hisoblash: valyuta, mahsulot narxi, Xitoy ichki yetkazish narxi, qadoqlangan vazn (gramm).\nMasalan: CNY 35 0 500\nUSD ham mumkin. 0 faqat ichki yetkazish haqiqatan bepul bo‘lsa. Kartadan konvertatsiya taxmini 2%; o‘zgartirish: FEE=0 yoki FEE=3. Brend/seriya uchun haqiqiy tarifni CARGO=13 yoki CARGO=11.5 qilib yozing. Skrinshotga qiymatlarni izoh qilib yuborish ham mumkin.")
         return prompt("2/6 · Sotuv narxini so‘mda yozing. Masalan: 250000")
     if stage=="cost":
-        try: q=pinduoduo_quote(shop,body,w["name"]) if is_pinduoduo(w["supplier"]) else manual_quote(shop,body)
+        try: q=supplier_modes.manual(shop,w.get("provider",supplier_modes.identify(w["supplier"]) if supplier_modes.identify(w["supplier"])!=supplier_modes.SOURCES[4] else supplier_modes.SOURCES[0]),body,w["name"])
         except cj_import.CJError as err: return prompt(str(err))
         w.update(price=str(q["sale"]),quote=q,stage="sizes")
         if msg.get("photo"):
