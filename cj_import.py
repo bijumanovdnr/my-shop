@@ -30,7 +30,7 @@ class CJError(Exception):
 class CJQuotaError(CJError):
     pass
 
-def reserve_cj_call(db_url,now=None,background=False):
+def reserve_cj_call(db_url,now=None,background=False,owner_link=None):
     """One shared persistent limit across all automatic and owner-triggered CJ requests."""
     from storage import Postgres
     now=int(time.time()) if now is None else now
@@ -45,6 +45,13 @@ def reserve_cj_call(db_url,now=None,background=False):
             row=db.execute("SELECT value FROM settings WHERE key=? FOR UPDATE",("cj:all:calls",)).fetchone()
             used=[t for t in json.loads(row["value"]) if t>now-86400]
             if len(used)>=(MAX_CJ_BACKGROUND if background else MAX_CJ_CALLS): return False
+            if owner_link:
+                # The same global ledger lock serializes both direct-link slots.
+                row=db.execute("SELECT value FROM settings WHERE key='cj:owner:links'").fetchone()
+                links={k:v for k,v in json.loads(row["value"] if row else "{}").items() if v>now-86400}
+                if owner_link not in links and len(links)>=2: return False
+                links.setdefault(owner_link,now)
+                db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("cj:owner:links",json.dumps(links)))
             db.execute("UPDATE settings SET value=? WHERE key=?",(json.dumps(used+[now]),"cj:all:calls"))
             return True
     finally:
@@ -164,6 +171,7 @@ def parse_variants(data, rows):
 class Client:
     def __init__(self, key=None, background=False):
         self.background = background
+        self.owner_link = None
         self.key = key if key is not None else os.environ.get("CJ_API_KEY", "")
         self.token = None
         self.last = 0
@@ -177,11 +185,11 @@ class Client:
         db_url=os.environ.get("DONWEAR_DATABASE_URL")
         if db_url:
             try:
-                allowed=reserve_cj_call(db_url,background=self.background)
+                allowed=reserve_cj_call(db_url,background=self.background or not self.owner_link,owner_link=self.owner_link)
             except Exception:
                 raise CJQuotaError("CJ limitini tekshirib bo‘lmadi; xavfsizlik uchun so‘rov yuborilmadi.") from None
             if not allowed:
-                raise CJQuotaError("CJ ichki 24 soatlik so‘rov chegarasi tugadi. Limit yangilanishini kuting.")
+                raise CJQuotaError("CJ so‘rov yoki 2 ta havola uchun 24 soatlik chegarasi tugadi. Limit yangilanishini kuting.")
         delay = 1.1 - (time.monotonic() - self.last)
         if delay > 0:
             time.sleep(delay)
@@ -318,6 +326,10 @@ def prune_drafts(shop,now):
             if shop.setting("cj:rejected:"+pid) or (d.get("updated") and d["updated"]<=now-DRAFT_RETENTION):
                 shop.db.execute("DELETE FROM settings WHERE key=?",(row["key"],))
                 removed.add(pid)
+        for row in shop.db.execute("SELECT key,value FROM settings WHERE key LIKE 'cj:manual:draft:%'").fetchall():
+            if json.loads(row["value"]).get("expires",0)<now-DRAFT_RETENTION:
+                pid=row["key"][len("cj:manual:draft:"):]
+                shop.db.execute("DELETE FROM settings WHERE key IN (?,?)",(row["key"],"cj:manual:wait:"+pid))
         products=report.get("products",{})
         keep={pid:n for pid,n in products.items() if pid not in removed and not shop.setting("cj:rejected:"+pid)}
         if keep!=products:
@@ -439,6 +451,10 @@ def limit_status(store,now):
                      (" · AI provayderi kutish rejimida" if int(store.setting("cj:ai:pause","0"))>now else " · mahalliy limit"))
     else:
         lines.append("AI baholash: mos baholanmagan mahsulot bo‘lsa, navbatdagi faol tekshiruvda.")
+    links={k:v for k,v in json.loads(store.setting("cj:owner:links","{}")).items() if v>now-86400}
+    lines.append(f"CJ maxsus havola: {2-len(links)}/2 yangi havola (24 soat). Qayta tekshiruv ham umumiy 64 so‘rovdan olinadi.")
+    if len(links)==2: lines.append("Keyingi yangi havola: "+local_when(min(links.values())+86400))
+    lines.append("EPROLO: qo‘lda qo‘shish faol; avtomatik API limiti va Shenzhen yetkazishi tasdiqlanmaguncha o‘chiq.")
     if store.setting("cj:search:status"):
         lines.append("Oxirgi CJ holati: "+store.setting("cj:search:status"))
     lines.append("Vaqtlar Toshkent bo‘yicha; Render uxlagan bo‘lsa, keyingi uyg‘onishda davom etadi.")
@@ -954,6 +970,7 @@ def quote_probe(shop,client,pid):
 def admin_command(shop, cmd, arg, source):
     client=getattr(shop,"_cj",None)
     if client is None: client=shop._cj=Client()
+    if isinstance(client,Client): client.background=False; client.owner_link=None
     try:
         if cmd=="/cjauto": return auto_settings(shop,arg)
         if cmd=="/cjquote":
