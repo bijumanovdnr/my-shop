@@ -11,6 +11,7 @@ import web_orders
 import cj_import
 import customer_profile
 import admin_ui
+import simple_admin
 import fulfillment
 import delivery
 import payments
@@ -84,7 +85,7 @@ MENU_ACTIONS = {"🛍 Katalog": "/catalog", "📦 Buyurtmalarim": "/myorders",
                 "ℹ️ Yordam": "/help", "⚙️ Admin panel": "/panel",
                 "🛍 Do‘kon sayti": "/shop"}
 
-def configure_bot(api, admin, trial=False):
+def configure_bot(api, admin, trial=False, simple=False):
     """Set public and owner-specific Telegram slash menus; no messages are sent."""
     def update(method, **params):
         try:
@@ -94,8 +95,9 @@ def configure_bot(api, admin, trial=False):
             LOG.warning("Telegram %s could not be configured (code %s).", method, exc.code)
     def commands(items):
         return [{"command": name, "description": description} for name, description in items]
-    update("setMyCommands", commands=commands(CUSTOMER_COMMANDS), scope={"type": "default"})
-    update("setMyCommands", commands=commands(CUSTOMER_COMMANDS + [("panel", "Tugmali admin boshqaruvi")]),
+    public_commands = [x for x in CUSTOMER_COMMANDS if x[0] in ("start","shop","myorders","help")] if simple else CUSTOMER_COMMANDS
+    update("setMyCommands", commands=commands(public_commands), scope={"type": "default"})
+    update("setMyCommands", commands=commands(public_commands + [("panel", "Tugmali admin boshqaruvi")]),
            scope={"type": "chat", "chat_id": admin})
     update("setChatMenuButton", menu_button={"type": "commands"})
     update("setChatMenuButton", chat_id=admin, menu_button={"type": "commands"})
@@ -147,11 +149,12 @@ class Telegram:
 
 
 class Shop:
-    def __init__(self, db, api, admin, channel, username, public_url='', trial=False):
+    def __init__(self, db, api, admin, channel, username, public_url='', trial=False, simple=False):
         self.db, self.api, self.admin, self.channel = db, api, admin, channel
         self.username = username
         self.public_url = public_url
         self.trial = trial
+        self.simple = simple
         self.panel_step = None
         self.ask_pending = set()
         self.add_wizard = None
@@ -162,6 +165,7 @@ class Shop:
             db.initialize()
             loyalty.initialize(db)
             admin_ui.restore_wizard(self)
+            if simple: self.manual_only()
             return
         db.row_factory = sqlite3.Row
         db.executescript("""
@@ -188,6 +192,20 @@ class Shop:
         web_orders.migrate(db)
         loyalty.initialize(db)
         admin_ui.restore_wizard(self)
+        if simple: self.manual_only()
+
+    def manual_only(self):
+        """Keep historic records; disable all scheduled/external acquisition paths."""
+        if self.add_wizard and not self.add_wizard.get("stage","").startswith("simple_"):
+            self.add_wizard=None; self.panel_step=None
+        with self.db:
+            for key in ("autopost","look:auto","cj:enabled","cj:ai:enabled"):
+                self.db.execute("INSERT INTO settings VALUES(?,'off') ON CONFLICT(key) DO UPDATE SET value=excluded.value",(key,))
+            self.db.execute("UPDATE products SET post='off' WHERE post='queued'")
+            # Historic supplier listings remain in the database; stop new purchase of them.
+            if not self.setting("simple:migrated:v1"):
+                self.db.execute("UPDATE products SET paused=1 WHERE id IN (SELECT id FROM products p WHERE EXISTS (SELECT 1 FROM settings s WHERE s.key='cj:product:'||CAST(p.id AS TEXT) OR s.key='cj:bundle:'||CAST(p.id AS TEXT) OR (s.key='manual:supplier:'||CAST(p.id AS TEXT) AND s.value NOT LIKE ? AND (s.value LIKE ? OR s.value LIKE ? OR s.value LIKE ? OR s.value LIKE ?))))", ('%"mode": "free"%', '%CJdropshipping%', '%EPROLO%', '%Pinduoduo%', '%Panda Market%'))
+                self.db.execute("INSERT INTO settings VALUES('simple:migrated:v1','1') ON CONFLICT(key) DO NOTHING")
 
     def remove_admin_message(self,message_id):
         if type(message_id) is not int or message_id<=0: return
@@ -284,7 +302,7 @@ class Shop:
                 "1. Katalog yoki Do‘kon sayti orqali libos tanlang.\n"
                 "2. O‘lcham va rangni belgilang.\n"
                 "3. Buyurtmani tasdiqlang va uning holatini kuzating.\n\n"
-                + "\n".join(f"/{cmd} — {desc}" for cmd, desc in CUSTOMER_COMMANDS))
+                + "\n".join(f"/{cmd} — {desc}" for cmd, desc in CUSTOMER_COMMANDS if not self.simple or cmd in ("start","shop","myorders","help")))
         if uid == self.admin:
             text += "\n\n⚙️ Admin buyruqlari: /panel"
         text += "\n\nSavolingiz bo‘lsa, Bog‘lanish tugmasini bosing. Alloh ishlaringizga baraka bersin!"
@@ -331,6 +349,7 @@ class Shop:
                 f"🎨 Ranglar: {', '.join(json.loads(p['colors']))}\n\n"
                 "✈️ Taxminiy yetkazish: 10–15 kun\n"
                 "💳 Avans, qolgani kelganda · tasdiqdan so‘ng.")
+        if self.simple: text=text.replace("✈️ Taxminiy yetkazish: 10–15 kun","🚚 Yetkazish muddati buyurtma tasdiqlanganda aniqlanadi.")
         description=self.setting("description:"+str(p["id"]))[:400]
         if description:
             text += "\n\n"+description
@@ -460,6 +479,21 @@ class Shop:
             return
         action, value, *extras = data.split(":")
         n=int(value)
+        if self.simple:
+            if action in ("simplepreview","simpleconfirm","simpleedit","simplebuy","simplefree","simpleskip","simplecargo","simplereset"):
+                if uid==self.admin and not extras: return simple_admin.callback(self,action,n)
+                return
+            if action.startswith("cj") or action in ("smm", "awcat","awskip","awphotos","awreset","awconfirm","awweight","awauto","awweightback","awcostedit"):
+                if uid==self.admin: return self.send(uid,"Bu eski bo‘lim yopilgan. /panel")
+                return
+            if action=="manage" and uid==self.admin:
+                if n in (0,24,25,27,28): return simple_admin.menu(self,n)
+                if n in (59,1,43,56): return simple_admin.start(self,update["update_id"])
+                if n in (70,71):
+                    self.panel_step=("simple_setting",n);self.add_wizard=None
+                    return self.send(uid,"Ustamani foizda yozing (0–500)." if n==70 else "BuyChina kargo tarifini so‘m/kg yozing (tasdiqlangan kurs bo‘yicha).",reply_markup=self.keys((self.button("Bekor qilish","manage:27"),)))
+                if n not in (3,16,30,31,47,48,51,52,55):
+                    return self.send(uid,"Bu eski bo‘lim yopilgan. /panel")
         if uid==self.admin and (action.startswith("cj") or action=="manage"):
             old_markup=msg.get("reply_markup",{}).get("inline_keyboard",[])
             old_actions=[b.get("callback_data","").split(":")[0] for row in old_markup for b in row]
@@ -525,6 +559,11 @@ class Shop:
         if action in ("awcat","awskip","awphotos","awreset","awconfirm","awweight","awauto","awweightback","awcostedit"):
             if uid != self.admin: return
             return admin_ui.wizard_callback(self,action,int(value),extras,update["update_id"])
+        if self.simple and action in ("aresume","aresumeok"):
+            meta=self.setting("manual:supplier:"+str(n))
+            if self.setting("cj:product:"+str(n)) or self.setting("cj:bundle:"+str(n)) or (not simple_admin.is_free_meta(meta) and any(x in meta for x in ("CJdropshipping","EPROLO","Pinduoduo","Panda Market"))):
+                if uid==self.admin: return self.send(uid,"Eski manba arxivlangan. Yangi mahsulotni qo‘lda qo‘shing.")
+                return
         if action.startswith("a") and action in ("aprods","aorders","aprod","apostlist","apostnow","aorder","astatus","acost","aprice","asale","aphoto","ahide","ahideok","acjref","acjtrack","acjcost","apay","apayok","aresume","aresumeok","acolors","acolor","acolorpage","acolorsave"):
             if uid != self.admin: return
             self.panel_step = None
@@ -739,6 +778,16 @@ class Shop:
         return chat["id"]
 
     def admin_command(self, cmd, arg, msg, source, manual_supplier=None, product_photos=None):
+        if self.simple:
+            if cmd=="/panel":
+                self.clear_legacy_keyboard(self.admin)
+                return simple_admin.menu(self)
+            if cmd=="/add":
+                simple_admin.start(self,source)
+                if arg: return simple_admin.input_message(self,source,arg,msg)
+                return
+            if cmd.startswith("/cj") or cmd in ("/autopost","/adminhelp","_channel"):
+                return self.send(self.admin,"Eski import va avtopost yopilgan. /panel")
         if cmd == "/cjmargin":
             try:
                 if not arg: self.panel_step=22
@@ -913,7 +962,7 @@ class Shop:
             return self.orders(self.admin, admin=True)
         if cmd == "/posts":
             rows = self.db.execute("SELECT id,title,post FROM products ORDER BY id DESC LIMIT 15").fetchall()
-            return self.send(self.admin, "📅 12:00 · 17:00 · 20:00 (Toshkent)\nAvtomatik: kuniga 3 tagacha, ortig‘i ertangi navbatga. Qo‘lda chiqarish alohida.\n\n"+("\n".join(f"#{p['id']} {p['title']}: {p['post']}" for p in rows)
+            return self.send(self.admin, ("Kanal e’lonlari · faqat qo‘lda tasdiqlanadi.\n\n" if self.simple else "📅 12:00 · 17:00 · 20:00 (Toshkent)\nAvtomatik: kuniga 3 tagacha, ortig‘i ertangi navbatga. Qo‘lda chiqarish alohida.\n\n")+("\n".join(f"#{p['id']} {p['title']}: {p['post']}" for p in rows)
                              or "Hali mahsulot yo‘q."), reply_markup=self.keys((self.button("📣 Hozir kanalga chiqarish","apostlist:0"),),(self.button("‹ Kanal","manage:28"),)))
         if cmd in ("/retry", "/markposted"):
             if not re.fullmatch(r"[0-9]{1,18}", arg):
@@ -973,6 +1022,7 @@ class Shop:
     def receipt(self, uid, text, oid):
         self.clear_legacy_keyboard(uid)
         text += f"\n\n✈️ Taxminiy yetkazish: 10–15 kun.\n💳 Avans va qoldiqni do‘kon tasdiqlaydi.\n📍 Telefon va manzilni kiriting.\nBekor qilish: /cancel {oid}"
+        if self.simple: text=text.replace("✈️ Taxminiy yetkazish: 10–15 kun.","🚚 Yetkazish muddati tasdiqlanganda aniqlanadi.")
         if self.relay and not self.persistent:
             text += "\nTarix vaqtincha saqlanadi. Ushbu xabarni saqlab qo‘ying."
         try:
@@ -1045,7 +1095,7 @@ class Shop:
                 return self.send(uid,"Javobingizni matn qilib yozing yoki /panel bilan bekor qiling.")
             self.panel_step=None
             return self.admin_command("/reply",str(target)+" "+body,msg,update["update_id"])
-        if uid == self.admin and msg.get("text"):
+        if not self.simple and uid == self.admin and msg.get("text"):
             # A new standalone EPROLO product link can replace a finished
             # preview, or restart its own wizard. Never consume a card,
             # customer reply, CJ link, or other active admin input.
@@ -1058,7 +1108,7 @@ class Shop:
                 self.panel_step=None
                 import cj_approval
                 return cj_approval.start_manual(self,cj_pid)
-        if uid==self.admin and msg.get("text") and not self.panel_step and not self.add_wizard:
+        if not self.simple and uid==self.admin and msg.get("text") and not self.panel_step and not self.add_wizard:
             import supplier_modes
             url=supplier_modes.link(body)
             provider=supplier_modes.identify(url)
@@ -1069,6 +1119,16 @@ class Shop:
             if not body.startswith("/"):
                 if isinstance(step,tuple):
                     action,ident=step
+                    if action=="simple": return simple_admin.input_message(self,ident,body,msg)
+                    if action=="simple_setting":
+                        try:
+                            val=simple_admin.positive(body,"Qiymat",zero=ident==70)
+                            if ident==70 and val>500: raise ValueError("Ustama 500% dan oshmasin.")
+                            self.set_setting("simple:margin" if ident==70 else "simple:cargo_kg",val)
+                        except ValueError as exc:
+                            self.panel_step=step
+                            return self.send(uid,str(exc))
+                        return simple_admin.menu(self,27)
                     if action=="paycard": return payment_receipts.save_card(self,body,msg)
                     if action=="finprice": return loyalty.finance_input(self,ident,body)
                     if action=="wizard": return admin_ui.wizard_input(self,ident,body,msg)
@@ -1248,7 +1308,7 @@ class Shop:
             return "⏳ Mahsulot holati o‘zgargan. Takrorlanmadi; qayta ochib tekshiring."
         result = self._publish_claimed(claimed, now, int(cid), retry_state=row["post"])
         if result == "sent":
-            return "✅ Mahsulot kanalga chiqarildi. Avtomatik navbatda takrorlanmaydi."
+            return "✅ Mahsulot kanalga chiqarildi. Takrorlanmaydi." if self.simple else "✅ Mahsulot kanalga chiqarildi. Avtomatik navbatda takrorlanmaydi."
         if result == "retry":
             return "⏳ Telegram vaqtincha chekladi. Keyinroq urinib ko‘ring."
         return "⚠️ Yuborish tasdiqlanmadi. Kanalni tekshiring; avtomatik takrorlanmaydi. Kanalda yo‘q bo‘lsa /retry "+str(pid)+", chiqqan bo‘lsa /markposted "+str(pid)+". "
@@ -1287,7 +1347,7 @@ class Shop:
                 changed=self.db.execute("UPDATE products SET post='check' WHERE id=? AND post='sending' AND post_at<=?",(old["id"],now-300))
             if changed.rowcount:
                 self.best_effort(self.admin,f"Kanal posti #{old['id']} uzilib qolgan. /posts orqali tekshiring; avtomatik qayta yuborilmadi.")
-        if (self.relay and not self.sync) or (self.trial and not self.sync) or self.setting("autopost") != "on":
+        if self.simple or (self.relay and not self.sync) or (self.trial and not self.sync) or self.setting("autopost") != "on":
             return
         slot = channel_post_slot(now)
         if not slot or self.setting(slot):
@@ -1391,12 +1451,12 @@ def main():
             if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
                 or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
                 raise SystemExit("WEB_PUBLIC_URL must be a bare public HTTPS site origin.")
-        shop = Shop(db, api, int(admin), channel, me["username"], public_url, trial=trial)
+        shop = Shop(db, api, int(admin), channel, me["username"], public_url, trial=trial, simple=True)
         if admin_ui.repair_first_polo_colors(shop):
             LOG.info("Corrected manual polo black and gray photo mapping.")
-        if cj_import.configure_cargo(shop, os.environ.get("DONWEAR_CARGO_WAREHOUSE_ADDRESS", "")):
+        if not shop.simple and cj_import.configure_cargo(shop, os.environ.get("DONWEAR_CARGO_WAREHOUSE_ADDRESS", "")):
             LOG.info("Cargo warehouse configured; CJ checkout and tariff confirmation pending.")
-        if cj_import.configure_pricing_v2(shop):
+        if not shop.simple and cj_import.configure_pricing_v2(shop):
             LOG.info("Pricing launch default applied: 12 percent reserve, 20 percent markup.")
         inbox=telegram_webhook.Inbox(url,token) if hosted_hook else None
         if url:
@@ -1408,7 +1468,14 @@ def main():
         if port:
             host = "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1"
             public_channel = channel if channel.startswith("@") else None
-            server = make_http(path, host, int(port), me["username"], public_channel, api, trial=trial, database_url=url, bot_token=token, inbox=inbox, admin_id=int(admin))
+            def publish_from_web(writer_db,pid):
+                pub=Shop.__new__(Shop)
+                pub.db,pub.api,pub.admin,pub.channel=writer_db,api,int(admin),channel
+                pub.username,pub.public_url,pub.trial=me["username"],public_url,trial
+                pub.simple,pub.persistent,pub.relay=True,bool(url),shop.relay
+                pub.sync=bool(pub.setting("channel_id")) and shop.sync
+                return pub.publish_now(pid)
+            server = make_http(path, host, int(port), me["username"], public_channel, api, trial=trial, database_url=url, bot_token=token, inbox=inbox, admin_id=int(admin), simple=True, publish=publish_from_web)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             LOG.info("Storefront listening on %s:%s.", host, port)
         shop.relay = bool(url) or trial and os.environ.get("DONWEAR_RELAY") == "1"
@@ -1420,18 +1487,18 @@ def main():
             if cid and shop.setting("channel_id",str(cid)) == str(cid):
                 shop.sync = True
                 shop.set_setting("channel_id", cid)
-                if not shop.setting("autopost"):
+                if not shop.simple and not shop.setting("autopost"):
                     shop.set_setting("autopost","on")
             LOG.info("Channel sync: %s", "ready" if shop.sync else "permission unavailable")
         loyalty.configure(shop)
         if inbox:
             telegram_webhook.register(api,public_url,inbox.secret)
             inbox.ready.set()
-        shop.refresh_first_polo_notice()
-        if shop.setting("ui:commands:version")!="2026-12-welcome-delay-v1":
-            configure_bot(api, int(admin), trial=trial)
-            shop.set_setting("ui:commands:version","2026-12-welcome-delay-v1")
-        if url and os.environ.get("CJ_API_KEY"):
+        if not shop.simple: shop.refresh_first_polo_notice()
+        if shop.setting("ui:commands:version")!="2027-01-manual-v1":
+            configure_bot(api, int(admin), trial=trial, simple=shop.simple)
+            shop.set_setting("ui:commands:version","2027-01-manual-v1")
+        if not shop.simple and url and os.environ.get("CJ_API_KEY"):
             threading.Thread(target=cj_import.startup_probe, args=(url,api,int(admin)), daemon=True).start()
         offset = int(shop.setting("offset", "0"))
         LOG.info("DonWear started. Press Ctrl+C to stop.")

@@ -31,8 +31,11 @@ CSP = ("default-src 'self'; script-src 'self' https://telegram.org; "
 LOG = logging.getLogger("donwear")
 
 
-def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, api=None, trial=False, database_url=None, bot_token=None, inbox=None, admin_id=None):
+def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, api=None, trial=False, database_url=None, bot_token=None, inbox=None, admin_id=None, simple=False, publish=None):
     assets = {route: ((WEB / name).read_bytes(), mime) for route, (name, mime) in ASSETS.items()}
+    if simple:
+        assets["/admin"]=((WEB/"admin-simple.html").read_bytes(),"text/html; charset=utf-8")
+        assets["/admin.js"]=((WEB/"admin-simple.js").read_bytes(),"application/javascript; charset=utf-8")
     assets["/cover.webp"] = (base64.b64decode((WEB / "cover.b64").read_bytes()), "image/webp")
     for season in ("winter","spring","summer","autumn"):
         file=WEB/(season+".jpg")
@@ -120,7 +123,10 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
                     data=json.loads(self.rfile.read(size))
                     if not isinstance(data,dict): raise ValueError("Ma’lumot.")
                     with web_admin.writer(path,database_url) as db:
-                        result=web_admin.quote(db,data) if route.endswith("/quote") else web_admin.create(db,data,api,int(admin_id))
+                        if simple:
+                            result=web_admin.simple_admin.quote(db,data) if route.endswith("/quote") else web_admin.simple_create(db,data,api,int(admin_id),publish)
+                        else:
+                            result=web_admin.quote(db,data) if route.endswith("/quote") else web_admin.create(db,data,api,int(admin_id))
                     return self.admin_json(200,result)
                 except (ValueError,TypeError,ArithmeticError,KeyError,web_admin.cj_import.CJError) as exc:
                     return self.admin_json(400,{"error":str(exc)[:300]})
@@ -156,7 +162,7 @@ def make_http(path, host="127.0.0.1", port=8765, username=None, channel=None, ap
                 if not self.owner(): return self.admin_json(403,{"error":"Admin kirishi kerak."})
                 try:
                     with catalog_reader(db_uri,database_url) as db:
-                        return self.admin_json(200,web_admin.list_data(db))
+                        return self.admin_json(200,(web_admin.simple_list(db) if simple else web_admin.list_data(db)))
                 except Exception: return self.admin_json(503,{"error":"Vaqtincha ishlamadi."})
             if route == "/api/me":
                 try:

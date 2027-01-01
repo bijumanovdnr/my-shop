@@ -10,6 +10,7 @@ from storage import Postgres
 import supplier_modes
 import cj_import
 import cj_safety
+import simple_admin
 
 @contextmanager
 def writer(path,url):
@@ -103,3 +104,29 @@ def create(db,data,api,admin):
             db.execute('INSERT INTO settings VALUES(?,?)',(k+str(ident),json.dumps(v,ensure_ascii=False)))
         db.execute('UPDATE settings SET value=? WHERE key=?',(str(ident),key))
     return {'id':ident,'queued':queue}
+
+def simple_list(db):
+    result=list_data(db)
+    result.pop('providers',None)
+    result['margin']=simple_admin.setting(db,'simple:margin',simple_admin.setting(db,'cj:margin','20'))
+    result['cargo_kg']=simple_admin.setting(db,'simple:cargo_kg','')
+    return result
+
+def simple_create(db,data,api,admin,publish):
+    nonce=str(data.get('nonce',''))
+    if not re.fullmatch(r'[a-f0-9-]{16,64}',nonce): raise ValueError('Shaklni yangilang.')
+    key='simple:web:'+nonce
+    _,_,colors,_,url=simple_admin.validate(data)
+    q=simple_admin.quote(db,data)
+    if data.get('sale') and simple_admin.positive(data['sale'],'Narx')<q["minimum"]: raise ValueError('Sotuv narxi juda past.')
+    old=simple_admin.existing(db,key,url)
+    if old: return {'id':old,'message':'Avval saqlangan; takrorlanmadi.'}
+    images=data.get('images',[])
+    if not isinstance(images,list) or not len(colors)<=len(images)<=10: raise ValueError('Har bir rang uchun bittadan mos rasm yuklang.')
+    photos=[upload(api,admin,img) for img in images]
+    pid,created=simple_admin.save(db,data,photos,key)
+    msg='Avval saqlangan; takrorlanmadi.'
+    if created:
+        try: msg=publish(db,pid) if publish else 'Katalogga saqlandi; kanalga ulanish mavjud emas.'
+        except Exception: msg='Katalogga saqlandi. Kanal holatini Telegram admin panelidan tekshiring.'
+    return {'id':pid,'message':msg}

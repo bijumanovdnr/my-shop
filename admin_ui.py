@@ -35,7 +35,7 @@ def restore_wizard(shop):
         w=saved.get("wizard")
         if isinstance(w,dict) and type(w.get("nonce")) is int and 0<=int(time.time())-saved.get("at",0)<7*86400:
             shop.add_wizard=w
-            shop.panel_step=None if w.get("stage") in ("confirm","category") else ("wizard",w["nonce"])
+            shop.panel_step=None if w.get("stage") in ("confirm","category","simple_confirm") else ("simple" if w.get("stage","").startswith("simple_") else "wizard",w["nonce"])
     except (ValueError,TypeError,AttributeError):
         pass
 
@@ -251,7 +251,7 @@ def item(shop, action, ident, extras, source, STATUSES, NEXT):
                          (shop.button("📷 Rasm qo‘shish",f"aphoto:{ident}"),shop.button("Yashirish",f"ahide:{ident}"))])
         rows.append((shop.button("🎨 Rang va rasmlarni tahrirlash",f"acolors:{ident}"),))
         rows.append((shop.button("‹ Mahsulotlar","aprods:0"),))
-        return shop.send(shop.admin,f"🛍 {row['title']}\nNarxi: {shop.money(row['price'])}"+("\n⏸ Buyurtma vaqtincha yopiq." if row["paused"] else "")+("\nKanal: "+({"sent":"chiqarilgan","queued":"navbatda","off":"chiqarilmagan","sending":"yuborilmoqda","check":"tekshirish kerak"}.get(row["post"],row["post"])))+cj_watch.card_status(shop,ident)+("\nXitoy manbasi: "+fulfillment.obj(shop,f"manual:supplier:{ident}").get("source","") if shop.setting(f"manual:supplier:{ident}") else ""),reply_markup=shop.keys(*rows))
+        return shop.send(shop.admin,f"🛍 {row['title']}\nNarxi: {shop.money(row['price'])}"+("\n⏸ Buyurtma vaqtincha yopiq." if row["paused"] else "")+("\nKanal: "+({"sent":"chiqarilgan","queued":"navbatda","off":"chiqarilmagan","sending":"yuborilmoqda","check":"tekshirish kerak"}.get(row["post"],row["post"])))+("" if getattr(shop,"simple",False) else cj_watch.card_status(shop,ident))+("\nXitoy manbasi: "+fulfillment.obj(shop,f"manual:supplier:{ident}").get("source","") if shop.setting(f"manual:supplier:{ident}") else ""),reply_markup=shop.keys(*rows))
     if action in ("aresume","aresumeok"):
         if not row["paused"]: return shop.send(shop.admin,"Mahsulot allaqachon ochiq.")
         if not cj_watch.can_resume(shop,ident):

@@ -1,0 +1,20 @@
+"use strict";
+const fs=require("node:fs"), vm=require("node:vm"), assert=require("node:assert/strict"), test=require("node:test");
+test("admin mode switch uses appropriate link and cargo fields", ()=>{
+  const html=fs.readFileSync(__dirname+"/web/admin-simple.html","utf8");
+  const src=fs.readFileSync(__dirname+"/web/admin-simple.js","utf8");
+  const els=Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],{value:"",hidden:false,required:false,events:{},addEventListener(k,fn){this.events[k]=fn;}}]));
+  els.mode.value="buychina";
+  const context=vm.createContext({document:{getElementById:id=>els[id]},window:{},crypto:{randomUUID:()=>"test"},fetch:()=>{throw Error("Network disabled");}});
+  vm.runInContext(src.slice(0,src.indexOf("function fill(")),context);
+  assert.equal(els.link.required,true);
+  els.cost.value="66325 + 500 + 10000";
+  els.mode.value="free";els.mode.events.change();
+  assert.equal(els.link.required,false);
+  assert.equal(els.advanced.hidden,true);
+  assert.equal(els.cost.value,"");
+  assert.equal(vm.runInContext("body().mode",context),"free");
+  els.mode.value="buychina";els.mode.events.change();
+  assert.equal(els.link.required,true);
+  assert.equal(els.advanced.hidden,false);
+});

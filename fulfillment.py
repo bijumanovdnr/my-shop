@@ -107,7 +107,7 @@ def quote_prompt(shop,row):
     if row["status"] not in ("yangi","qabul") or not requires_quote(shop,row):
         return shop.send(shop.admin,"Bu buyurtmada yangi xarajat tekshiruvi mavjud emas.")
     shop.panel_step=("cjcost",row["id"])
-    return shop.send(shop.admin,"Platformadagi yakuniy narx, aniq rang/o‘lcham/zaxira, Xitoy ichki yetkazish, DTD qadoqlangan vazn (yuqori taxmin), kurs, konvertatsiya, bojxona va mijozgacha yetkazish: BARCHA donalar uchun ehtiyotkor jami xarajatni so‘mda kiriting. 30 daqiqa amal qiladi. Hozircha pul to‘lamang.")
+    return shop.send(shop.admin,"Platformadagi yakuniy narx, aniq rang/o‘lcham/zaxira, Xitoy ichki yetkazish, qadoqlangan vazn va kargo, kurs, konvertatsiya, bojxona va mijozgacha yetkazish: BARCHA donalar uchun ehtiyotkor jami xarajatni so‘mda kiriting. 30 daqiqa amal qiladi. Hozircha pul to‘lamang.")
 
 def save_quote(shop,oid,body,statuses,next_states):
     row=shop.db.execute("SELECT * FROM orders WHERE id=?",(oid,)).fetchone()
@@ -205,7 +205,7 @@ def card(shop,row,statuses,next_states):
         from supplier_modes import link
         url=link(m.get("source",""))
         if url: rows.append(({"text":"🔗 Asl mahsulotni ochish","url":url},))
-        lines.append(f"Saqlangan tannarx: {q.get('cost','—')} {q.get('currency','')} · {q.get('grams','—')} g")
+        lines.append("Saqlangan jami tannarx: "+shop.money(q["normal"]) if q.get("all_in") and type(q.get("normal")) is int else f"Saqlangan tannarx: {q.get('cost','—')} {q.get('currency','')} · {q.get('grams','—')} g")
         lines.append("Joriy narx, variant, zaxira va omborni platformada tekshiring.")
         if row["status"] in ("yangi","qabul"):
             lines.append("🛡 Xarid oldi tekshiruvi: "+("✅ o‘tgan" if quote_ok(shop,row) else "⛔ tekshirilmagan"))
@@ -216,7 +216,7 @@ def card(shop,row,statuses,next_states):
             rows.append((shop.button("📦 Platforma buyurtma raqami",f"acjref:{oid}"),))
             if data.get("order_ref"): rows.append((shop.button("🚚 Trek raqam kiritish",f"acjtrack:{oid}"),))
     else:
-        lines.append("\nCJ manbasi bog‘lanmagan yoki to‘liq emas. Mahsulotni qo‘lda tekshiring; taxminiy bog‘lanish berilmaydi.")
+        lines.append("\n"+("Mahsulot" if getattr(shop,"simple",False) else "CJ")+" manbasi bog‘lanmagan yoki to‘liq emas. Mahsulotni qo‘lda tekshiring; taxminiy bog‘lanish berilmaydi.")
     lines.append("\nHolatni faqat haqiqiy jarayonga mos yangilang. Mijozdan to‘lov avtomatik olinmaydi.")
     actions={"qabul":"✅ Buyurtmani qabul qilish","yolda":"🚚 Yo‘lga chiqdi","tayyor":"📍 Yetkazishga tayyor","yetkazildi":"✅ Yetkazildi","bekor":"❌ Bekor qilish"}
     status_codes=("qabul","yolda","tayyor","yetkazildi","bekor")

@@ -121,7 +121,7 @@ function select(p) {
   by("product-description").hidden = !p.description;
   let notice=by("product-delivery-note");
   if (!notice) { notice=make("p",undefined,"muted"); notice.id="product-delivery-note"; by("product-description").after(notice); }
-  notice.textContent="✈️ Taxminiy 10–15 kun · 💳 Avans va qoldiq tasdiqdan so‘ng.";
+  notice.textContent="🚚 Yetkazish muddati va avans buyurtma tasdiqlanganda aniqlanadi.";
   if (config.bot && /^[A-Za-z0-9_]{5,32}$/.test(config.bot)) {
     const ask=make("a"," Savol berish ↗"); ask.href="https://t.me/"+config.bot+"?start=ask";
     ask.onclick=e=>{if(tg?.initData && tg.openTelegramLink){try{tg.openTelegramLink(ask.href);e.preventDefault();}catch{}}};
